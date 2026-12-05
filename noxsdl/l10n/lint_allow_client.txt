@@ -76,9 +76,6 @@ noxsdl/src/effects_objects.cpp: "Spark"
 # noxsdl/src/effects_puffs.cpp: thing names
 noxsdl/src/effects_puffs.cpp: "Smoke"
 
-# noxsdl/src/game_cursor.cpp: thing names
-noxsdl/src/game_cursor.cpp: "Mimic"
-
 # noxsdl/src/game_session.cpp: thing names; the Save folder
 noxsdl/src/game_session.cpp: "Bow"
 noxsdl/src/game_session.cpp: "Save"
@@ -334,3 +331,10 @@ noxsdl/src/thing_art.cpp: "NPCDraw"
 # noxsdl/src/trade_screens.cpp: thing names
 noxsdl/src/trade_screens.cpp: "Shopkeeper"
 noxsdl/src/character_play.cpp: "Save"
+
+# noxsdl/src/mod_hotkeys.*: noxcore.cfg's setting names and values, and the tokens for what holds a key
+# (script_mode_ui.cpp words them for the player with NOX_TR)
+file noxsdl/src/mod_hotkeys.cpp
+file noxsdl/src/mod_hotkeys.hpp
+# (noxcpp) a replay header's build name when no release package names it (replay_file.hpp; never shown)
+noxsdl/src/game_session.cpp: "source build"

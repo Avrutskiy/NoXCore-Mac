@@ -24,6 +24,11 @@
 // A UI of API 6 also draws any of the game's own pictures, by name or video.bag index (gamePicture:
 // the HD pack's where it has them) and things fitted to a box, clips a window's draws to a box of it, and may cover the game's
 // HUD pieces with a window (coversHud: gameHudShown hides them).
+// A UI of API 7 also has global hotkeys (nox.hotkey: mod_hotkeys.hpp gives each its key and pad
+// button, never one the player's or the game's), told to it wherever the mouse is; their keys are in
+// Options' Input Config, a section for the mod. With any script mode, a client of level 17 draws its
+// particles over the scene with the game's effects (drawEffects: the fx shaders' glows, dots, puffs
+// and lines, or a mod picture) and adds its lights to the game's (addLights); not in the 3D view.
 #include "app.hpp"
 #include "character_play.hpp"
 #include "audio.hpp"
@@ -32,6 +37,9 @@
 #include "console.hpp"
 #include "draw_box.hpp"
 #include "effects.hpp"
+#include "effects_draw.hpp"
+#include "mod_hotkeys.hpp"
+#include "pad/pad_remap.hpp"
 #include "hud.hpp"
 #include "input.hpp"
 #include "inventory.hpp"
@@ -168,10 +176,24 @@ public:
         pointer_.reset();
         held_.reset(); // (the last game's strip)
         stripPressed_ = false;
+        // (Client level 18) The last game's mod abilities: their bar numbers and the book's tab.
+        app_.modBarAbilities.clear();
+        app_.modBookEntries.clear();
+        app_.modBarVersion = ~0u;
+        modBarsFor_.clear();
+        modBarsOwn_ = false;
         app_.modeDrawScales.clear();
         app_.modeLifts.clear();
         app_.modeSpins.clear();
         app_.modeAnims.clear();
+        heldKeys_.clear(); // (the last game's hotkeys: their releases go nowhere now)
+        heldPads_.clear();
+        toldRefusals_.clear();
+        hotkeyRuns_ = 0;
+        if (ui_) {
+            // (API 7) Each hotkey's key and pad button: never one the game or the player uses.
+            ui_->setHotkeyBinder([this](const nox::modes::script::UiHotkey& h) { return bindHotkey(h); });
+        }
         if (app_.effects) {
             // (Client level 5) A burst near a missile the server drew at a scale: drawn so too.
             if (ui_) {
@@ -235,6 +257,7 @@ public:
         if (held_) {
             letGoHeld(app); // (its key's or button's release goes elsewhere now)
         }
+        letGoHotkeys(); // (API 7: likewise)
     }
 
     void update(App& app) override
@@ -243,6 +266,8 @@ public:
         // (liveSprites), by net code: after the drag hook, which may change the labels.
         app.modeLabels.clear();
         releaseHeldIfUp(app); // (client level 8: a held ability's key or button up, its release unseen)
+        syncModAbilities(app); // (client level 18: the book's mod tab, the bars' mod slots)
+        hotkeysFrame(app);    // (API 7: a new UI's hotkeys, the refused told)
         // (Client level 5) The draw scales the server told, by net code for the scene: whether a
         // UI runs or not (any script mode's things).
         app.modeDrawScales.clear();
@@ -480,6 +505,9 @@ public:
         }
         if (abilityEvent(app, event)) {
             return true; // (client level 8: the ability strip's key or button)
+        }
+        if (hotkeyEvent(app, event)) {
+            return true; // (API 7: a hotkey's key, wherever the mouse is)
         }
         if (ui_->api() >= 3) {
             // (API 3) Moves and the wheel (releases come through release, first).
@@ -779,11 +807,18 @@ private:
         return true;
     }
 
+    /// Whether a line is being typed: the chat's, the console's, or a field of the host's Server
+    /// Settings (its keys are text then: no key of a mode's is taken from it).
+    static bool lineTyped(const App& app)
+    {
+        return (app.chat && app.chat->isOpen()) || (app.console && app.console->isOpen()) || (app.serverOptions && app.serverOptions->typing());
+    }
+
     /// (API 2) A key of the fixed set, the mouse over one of its windows, no line being typed:
     /// the UI's when it takes it, else the game's.
     bool keyDown(App& app, const SDL_Event& event)
     {
-        if (ui_->api() < 2 || event.key.repeat || (app.chat && app.chat->isOpen()) || (app.console && app.console->isOpen())) {
+        if (ui_->api() < 2 || event.key.repeat || lineTyped(app)) {
             return false;
         }
         const char* name = keyName(event.key.key);
@@ -973,6 +1008,7 @@ private:
     // use and starts the cooldown; a press during the cooldown shown here isn't sent.
     struct Held {
         std::uint8_t slot = 0;
+        std::string id;
         std::uint32_t key = 0; ///< (its key's code; 0: the mouse's)
         SDL_Scancode scancode = SDL_SCANCODE_UNKNOWN;
         bool byMouse = false;
@@ -1020,9 +1056,9 @@ private:
             return;
         }
         const auto [x, y] = cursorWorld(app);
-        ui_->useAbility(a.slot.slot, false, x, y);
+        ui_->useAbilityId(a.slot.id, false, x, y); // (by its strip slot to a server before client level 18)
         if (a.slot.target == nox::modes::script::uimsg::AbilityTarget::Hold) {
-            held_ = Held{a.slot.slot, key, scancode, byMouse};
+            held_ = Held{a.slot.slot, a.slot.id, key, scancode, byMouse};
         }
     }
 
@@ -1030,10 +1066,76 @@ private:
     {
         if (held_ && ui_) {
             const auto [x, y] = cursorWorld(app);
-            ui_->useAbility(held_->slot, true, x, y);
+            ui_->useAbilityId(held_->id, true, x, y);
         }
         held_.reset();
     }
+
+    // ---- (client level 18) the mod abilities in the book's mod tab and on the quickbar
+    // (client::kModAbilityTag slots): App::modBarAbilities copied from the UI's when they change
+    // (their frames left each frame), the kept places put in once the mod's id is known (and again
+    // if the server says later that the character is the mod's own), the mode's places for new
+    // ones after them.
+    std::string modBarsFor_;
+    bool modBarsOwn_ = false;
+
+    void syncModAbilities(App& app)
+    {
+        if (!ui_) {
+            return;
+        }
+        if (const std::uint32_t v = ui_->abilitiesVersion(); v != app.modBarVersion) {
+            app.modBarVersion = v;
+            for (App::ModBarAbility& a : app.modBarAbilities) {
+                a.granted = 0xFF;
+            }
+            app.modBookEntries.clear();
+            for (const nox::modes::script::uimsg::AbilitySlot& s : ui_->modAbilities()) {
+                const std::uint32_t barId = modBarId(app, s.id);
+                if (barId == 0) {
+                    continue;
+                }
+                App::ModBarAbility& a = app.modBarAbilities[nox::client::modAbilityRef(barId)];
+                a.title = s.title;
+                a.icon = s.icon;
+                a.cooldown = s.cooldown;
+                a.target = static_cast<std::uint8_t>(s.target);
+                a.granted = s.slot;
+                app.modBookEntries.push_back(barId);
+            }
+        }
+        for (App::ModBarAbility& a : app.modBarAbilities) {
+            a.left = a.granted == 0xFF ? 0 : ui_->abilityLeft(a.granted);
+        }
+        const std::string_view mod = ui_->abilitiesMod();
+        if (!mod.empty() && (mod != modBarsFor_ || app.modBarsMod.empty() || (ui_->modCharacter() && !modBarsOwn_))) {
+            modBarsFor_ = std::string(mod);
+            modBarsOwn_ = ui_->modCharacter();
+            app.modBarsMod.clear();
+            loadModBars(app, mod);
+        }
+        for (const nox::modes::script::UiBarPlace& p : ui_->takeBarPlaces()) {
+            placeModAbility(app, p.id, p.set, p.slot);
+        }
+    }
+
+public:
+    bool useModAbility(App& app, std::string_view id, std::optional<SDL_Scancode> key, bool byMouse) override
+    {
+        if (!ui_) {
+            return false;
+        }
+        for (const nox::modes::script::uimsg::AbilitySlot& s : ui_->modAbilities()) {
+            if (s.id == id) {
+                const auto code = key ? InputBindings::keyCode(*key) : std::nullopt;
+                pressAbility(app, {s, ui_->abilityLeft(s.slot)}, code.value_or(0), key.value_or(SDL_SCANCODE_UNKNOWN), byMouse || !key);
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
 
     /// A key or a left press for the strip: taken (true) when it's one of its buttons' keys, the
     /// release of the held one's, or a click on a button.
@@ -1052,8 +1154,8 @@ private:
         }
         if (event.type == SDL_EVENT_KEY_DOWN) {
             const auto code = InputBindings::keyCode(event.key.scancode);
-            if (!code) {
-                return false;
+            if (!code || lineTyped(app)) {
+                return false; // (a line typed: its keys are text)
             }
             for (const auto& a : ui_->abilities()) {
                 if (app.modAbilityKeys[a.slot.slot] == *code) {
@@ -1131,6 +1233,420 @@ private:
             }
         }
     }
+
+    // ---- (API 7) global hotkeys (nox.hotkey): each given a key and pad button by bindHotkey, told
+    // to ui.hotkey on its key's press and release wherever the mouse is (no chat or console line
+    // typed), and on its pad button's (a button nothing of the player's has on that layer).
+public:
+    bool padButton(App& app, pad::PadButton button, bool modifierLayer, bool down) override
+    {
+        (void)app;
+        if (!ui_) {
+            return false;
+        }
+        if (!down) {
+            const auto it = std::ranges::find(heldPads_, button, &HeldPad::button);
+            if (it == heldPads_.end()) {
+                return false;
+            }
+            const std::string id = it->id;
+            heldPads_.erase(it);
+            ui_->hotkey(id, false);
+            return true;
+        }
+        for (const auto& h : ui_->hotkeys()) {
+            const auto at = h.boundPad.empty() ? std::nullopt : modkeys::padButtonOf(h.boundPad);
+            if (at && at->first == button && at->second == modifierLayer) {
+                heldPads_.push_back({button, h.id});
+                ui_->hotkey(h.id, true);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void hotkeyRows(const App& app, std::vector<modkeys::Row>& out) const override
+    {
+        (void)app;
+        if (!ui_) {
+            return;
+        }
+        for (const auto& h : ui_->hotkeys()) {
+            modkeys::Row r;
+            r.setting = modkeys::settingName(ui_->modeId(), h.id);
+            r.section = ui_->modeName();
+            r.title = h.title;
+            if (const auto* k = h.boundKey.empty() ? nullptr : nox::config::findKey(std::string_view(h.boundKey))) {
+                r.key = k->code;
+            }
+            r.pad = h.boundPad;
+            out.push_back(std::move(r));
+        }
+    }
+
+    void keysChanged(App& app) override
+    {
+        if (ui_) {
+            letGoHotkeys();
+            ui_->rebindHotkeys();
+            hotkeysFrame(app);
+        }
+    }
+
+private:
+    struct HeldKey {
+        std::uint32_t code = 0;
+        std::string id;
+    };
+    struct HeldPad {
+        pad::PadButton button = pad::PadButton::South;
+        std::string id;
+    };
+    std::vector<HeldKey> heldKeys_;
+    std::vector<HeldPad> heldPads_;
+    struct ToldRefusal {
+        std::string mode, id, why;
+    };
+    std::vector<ToldRefusal> toldRefusals_; ///< (each refusal told the player once a game: its mode, hotkey and why)
+    std::uint32_t hotkeyRuns_ = 0;          ///< (the UI's run whose hotkeys these are)
+
+    /// What hotkey `h` gets: the player's key for it (Input Config's) or the mod's, refused when the
+    /// game's bindings, a chat macro, the ability strip or the client has it, or a hotkey asked
+    /// before it took it; its pad button, refused when the player's pad has anything on that layer
+    /// of it or a hotkey before it took it. The why is plain words for the mod (its log).
+    nox::modes::script::UiHotkeyBinding bindHotkey(const nox::modes::script::UiHotkey& h) const
+    {
+        nox::modes::script::UiHotkeyBinding b;
+        if (!ui_) {
+            return b;
+        }
+        const auto earlier = [&](const auto& has) -> const nox::modes::script::UiHotkey* {
+            for (const auto& o : ui_->hotkeys()) {
+                if (o.id == h.id) {
+                    break;
+                }
+                if (has(o)) {
+                    return &o;
+                }
+            }
+            return nullptr;
+        };
+        const auto mine = app_.modHotkeys.find(modkeys::settingName(ui_->modeId(), h.id));
+        std::string key = mine != app_.modHotkeys.end() ? mine->second : h.key;
+        if (key == modkeys::kNoKey) {
+            key.clear();
+        }
+        const auto taken = [&](const std::string& what, const std::string& user) {
+            const std::string why = nox::l10n::format(NOX_TR("mode_ui.hotkey_taken", "{key} is already {user}'s"), {{"key", what}, {"user", user}});
+            b.refused += (b.refused.empty() ? "" : "; ") + why;
+        };
+        if (!key.empty()) {
+            const nox::config::KeyName* k = nox::config::findKey(std::string_view(key));
+            std::string user = k && app_.input ? hotkeyUser(modkeys::keyUser(k->code, app_.input->config(), app_.macros, app_.modAbilityKeys))
+                                               : std::string();
+            if (user.empty()) {
+                if (const auto* o = earlier([&](const auto& x) { return x.boundKey == key; })) {
+                    user = nox::l10n::format(NOX_TR("mode_ui.hotkey_other", "the hotkey \"{title}\""), {{"title", o->title}});
+                }
+            }
+            if (!k) {
+                b.refused = nox::l10n::format(NOX_TR("mode_ui.hotkey_no_key", "{key} is no key"), {{"key", key}});
+            } else if (user.empty()) {
+                b.key = key;
+            } else {
+                taken(key, user);
+            }
+        }
+        if (!h.pad.empty()) {
+            const auto at = modkeys::padButtonOf(h.pad);
+            if (!at) {
+                b.refused += (b.refused.empty() ? "" : "; ") +
+                             nox::l10n::format(NOX_TR("mode_ui.hotkey_no_button", "{button} is no button"), {{"button", h.pad}});
+                return b;
+            }
+            const std::string name = modkeys::padName(at->first, at->second, app_.padConfig);
+            std::string user = hotkeyUser(modkeys::padUser(at->first, at->second, app_.padConfig));
+            if (user.empty()) {
+                if (const auto* o = earlier([&](const auto& x) { return x.boundPad == name; })) {
+                    user = nox::l10n::format(NOX_TR("mode_ui.hotkey_other", "the hotkey \"{title}\""), {{"title", o->title}});
+                }
+            }
+            if (user.empty()) {
+                b.pad = name;
+            } else {
+                taken(name, user);
+            }
+        }
+        return b;
+    }
+
+    /// What holds a key or button (modkeys::keyUser's, padUser's) in the player's words: the game's
+    /// control or the pad's action by its title, or what else has it.
+    static std::string hotkeyUser(std::string_view user)
+    {
+        if (user.empty()) {
+            return {};
+        }
+        if (user == modkeys::kUserGame) {
+            return NOX_TR("mode_ui.hotkey_user_game", "the game");
+        }
+        if (user == modkeys::kUserMacro) {
+            return NOX_TR("mode_ui.hotkey_user_macro", "a chat macro");
+        }
+        if (user == modkeys::kUserStrip) {
+            return NOX_TR("mode_ui.hotkey_user_strip", "the ability strip");
+        }
+        if (user == modkeys::kUserModifier) {
+            return NOX_TR("mode_ui.hotkey_user_modifier", "the modifier");
+        }
+        const std::string& title = pad::actionTitle(user);
+        return title.empty() ? std::string(user) : title;
+    }
+
+    /// Once a frame: a new UI's hotkeys start with nothing held; each refusal told the player once
+    /// (the console and a line on the screen).
+    void hotkeysFrame(App& app)
+    {
+        if (!ui_) {
+            return;
+        }
+        if (ui_->runs() != hotkeyRuns_) {
+            hotkeyRuns_ = ui_->runs();
+            heldKeys_.clear();
+            heldPads_.clear();
+        }
+        for (const auto& h : ui_->hotkeys()) {
+            if (h.refused.empty()) {
+                continue;
+            }
+            // (Looked up without making a string: this runs every frame while one is refused.)
+            const std::string& mode = ui_->modeId();
+            if (std::ranges::any_of(toldRefusals_, [&](const ToldRefusal& t) { return t.why == h.refused && t.id == h.id && t.mode == mode; })) {
+                continue;
+            }
+            toldRefusals_.push_back({mode, h.id, h.refused});
+            const std::string line = nox::l10n::format(
+                NOX_TR("mode_ui.hotkey_refused", "{mod}: the hotkey \"{title}\" isn't bound: {why}. Give it a key in Options, Input Config."),
+                {{"mod", ui_->modeName()}, {"title", h.title}, {"why", h.refused}});
+            if (app.console) {
+                app.console->print(line, Yellow);
+            }
+            centredMessage(app, line, SDL_Color{240, 180, 42, 255});
+        }
+    }
+
+    /// Every held hotkey let go (its release told).
+    void letGoHotkeys()
+    {
+        std::vector<std::string> ids;
+        for (const auto& h : heldKeys_) {
+            ids.push_back(h.id);
+        }
+        for (const auto& h : heldPads_) {
+            ids.push_back(h.id);
+        }
+        heldKeys_.clear();
+        heldPads_.clear();
+        if (ui_) {
+            for (const auto& id : ids) {
+                ui_->hotkey(id, false);
+            }
+        }
+    }
+
+    /// A key for a hotkey: its press (no chat or console line open), or the release of a held one.
+    bool hotkeyEvent(App& app, const SDL_Event& event)
+    {
+        if (event.type != SDL_EVENT_KEY_DOWN && event.type != SDL_EVENT_KEY_UP) {
+            return false;
+        }
+        if (heldKeys_.empty() && ui_->hotkeys().empty()) {
+            return false;
+        }
+        const auto code = InputBindings::keyCode(event.key.scancode);
+        if (!code) {
+            return false;
+        }
+        const auto held = std::ranges::find(heldKeys_, *code, &HeldKey::code);
+        if (event.type == SDL_EVENT_KEY_UP) {
+            if (held == heldKeys_.end()) {
+                return false;
+            }
+            const std::string id = held->id;
+            heldKeys_.erase(held);
+            ui_->hotkey(id, false);
+            return true;
+        }
+        if (held != heldKeys_.end()) {
+            return true; // (its repeats)
+        }
+        if (event.key.repeat || lineTyped(app)) {
+            return false;
+        }
+        const nox::config::KeyName* k = nox::config::findKey(*code);
+        if (!k) {
+            return false;
+        }
+        for (const auto& h : ui_->hotkeys()) {
+            if (!h.boundKey.empty() && h.boundKey == k->name) {
+                if (app.input && !modkeys::keyUser(*code, app.input->config(), app.macros, app.modAbilityKeys).empty()) {
+                    return false; // (the player's since it was given: a console bind's macro, the strip's key; theirs)
+                }
+                heldKeys_.push_back({*code, h.id});
+                ui_->hotkey(h.id, true);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // ---- (client level 17) the script mode's particles and lights (ScriptUiClient::fx), whatever
+    // the UI: drawn over the scene with the game's own effects, through the fx shaders.
+public:
+    void drawEffects(App& app, SDL_Renderer* renderer, bool bloom) override
+    {
+        if (!ui_ || !app.live) {
+            return;
+        }
+        const nox::modes::script::FxSim& fx = ui_->fx();
+        const auto particles = fx.particles();
+        if (particles.empty()) {
+            return;
+        }
+        using nox::modes::script::FxSim;
+        using Look = nox::modes::script::uimsg::FxLook;
+        const Camera& cam = app.camera;
+        const bool smooth = fxdraw::smoothOn();
+        const bool glows = smooth && fxdraw::smooth().glow;
+        const auto& emitters = fx.emitters();
+        SDL_BlendMode was = SDL_BLENDMODE_BLEND;
+        SDL_GetRenderDrawBlendMode(renderer, &was);
+        for (const FxSim::Particle& p : particles) {
+            const auto& e = emitters[p.slot].spec;
+            const auto c = FxSim::colourAt(e, p);
+            if (c[3] == 0) {
+                continue;
+            }
+            const float size = FxSim::sizeAt(e, p);
+            const float x = p.x, y = p.y - p.z;
+            if (x + size < cam.left() || x - size > cam.right() || y + size < cam.top() || y - size > cam.bottom()) {
+                continue;
+            }
+            const bool additive = (e.flags & nox::modes::script::uimsg::kFxAdditive) != 0;
+            SDL_Texture* image = e.look == Look::Image ? textureOf(renderer, e.asset) : nullptr;
+            const Look look = e.look == Look::Image && !image ? Look::Glow : e.look; // (a picture it hasn't: a glow)
+            if (bloom && look != Look::Glow && look != Look::Line && !additive) {
+                continue; // (the bloom: what shines)
+            }
+            const SDL_Color colour{c[0], c[1], c[2], c[3]};
+            const SDL_FPoint at = fxdraw::detail::toScreen(cam, x, y);
+            const float r = size / 2 * cam.zoom;
+            switch (look) {
+            case Look::Glow:
+                if (glows) {
+                    fxGlows_.add(at, {1, 0}, r, r, colour);
+                } else {
+                    fxAdded_.push_back({at, r, colour});
+                }
+                break;
+            case Look::Dot:
+                if (smooth) {
+                    (additive ? fxDotsAdded_ : fxDots_).add(at, {1, 0}, r, r, colour);
+                } else {
+                    (additive ? fxAdded_ : fxBlended_).push_back({at, r, colour});
+                }
+                break;
+            case Look::Puff:
+                if (fxdraw::anyPuffsOn()) {
+                    fxdraw::puff(renderer, cam, x, y, size / 2, colour, p.seed);
+                } else {
+                    (additive ? fxAdded_ : fxBlended_).push_back({at, r, colour});
+                }
+                break;
+            case Look::Line: {
+                const SDL_FPoint from{p.px, p.py - p.pz};
+                if (fxdraw::glowLinesOn() && app.white) {
+                    fxdraw::glowLine(renderer, cam, app.white, from, {x, y}, colour, std::max(1.0f, size / 2), c[3]);
+                } else {
+                    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_ADD);
+                    fxdraw::line(renderer, cam, from, {x, y}, colour);
+                }
+                break;
+            }
+            case Look::Image: {
+                const SDL_FRect dst{at.x - r, at.y - r, 2 * r, 2 * r};
+                SDL_SetTextureColorMod(image, c[0], c[1], c[2]);
+                SDL_SetTextureAlphaMod(image, c[3]);
+                SDL_SetTextureBlendMode(image, additive ? SDL_BLENDMODE_ADD : SDL_BLENDMODE_BLEND);
+                SDL_RenderTexture(renderer, image, nullptr, &dst);
+                // (The texture as the UI's images draw it again.)
+                SDL_SetTextureColorMod(image, 255, 255, 255);
+                SDL_SetTextureAlphaMod(image, 255);
+                SDL_SetTextureBlendMode(image, SDL_BLENDMODE_BLEND);
+                break;
+            }
+            }
+        }
+        if (glows) {
+            fxGlows_.draw(renderer, fxdraw::smooth().glow, SDL_BLENDMODE_ADD);
+        }
+        if (smooth) {
+            fxDots_.draw(renderer, fxdraw::smooth().disc, SDL_BLENDMODE_BLEND);
+            fxDotsAdded_.draw(renderer, fxdraw::smooth().disc, SDL_BLENDMODE_ADD);
+        }
+        // (Without the shaders: squares, added or blended.)
+        for (auto* list : {&fxBlended_, &fxAdded_}) {
+            SDL_SetRenderDrawBlendMode(renderer, list == &fxAdded_ ? SDL_BLENDMODE_ADD : SDL_BLENDMODE_BLEND);
+            for (const PlainDot& d : *list) {
+                SDL_SetRenderDrawColor(renderer, d.colour.r, d.colour.g, d.colour.b, d.colour.a);
+                const SDL_FRect box{d.at.x - d.r, d.at.y - d.r, 2 * d.r, 2 * d.r};
+                SDL_RenderFillRect(renderer, &box);
+            }
+            list->clear();
+        }
+        SDL_SetRenderDrawBlendMode(renderer, was);
+    }
+
+    void addLights(App& app, std::vector<LightSource>& out) override
+    {
+        if (!ui_ || !app.live) {
+            return;
+        }
+        ui_->fx().litPoints(SDL_GetTicks(), lightWhere_, lit_);
+        for (const auto& l : lit_) {
+            LightSource s;
+            s.x = l.x;
+            s.y = l.y;
+            s.intensity = l.intensity;
+            s.color = {l.r, l.g, l.b};
+            s.flicker = l.flicker;
+            s.seed = l.seed;
+            s.reach = l.reach;
+            out.push_back(s);
+        }
+    }
+
+private:
+    struct PlainDot {
+        SDL_FPoint at;
+        float r = 0;
+        SDL_Color colour{};
+    };
+    fxdraw::detail::QuadBatch fxGlows_, fxDots_, fxDotsAdded_; ///< (kept: no allocation a frame once grown)
+    std::vector<PlainDot> fxBlended_, fxAdded_;
+    std::vector<nox::modes::script::FxSim::LitPoint> lit_;
+    /// Where a light's thing is drawn (its smoothed place), for the lights that follow one.
+    nox::modes::script::FxSim::Where lightWhere_ = [this](std::uint16_t code) -> std::optional<std::pair<float, float>> {
+        if (!app_.live) {
+            return std::nullopt;
+        }
+        const auto* d = app_.live->client().world().drawable(code);
+        if (!d) {
+            return std::nullopt;
+        }
+        const auto p = app_.interpolator.position(code, *d);
+        return std::pair{p.x, p.y};
+    };
 };
 
 } // namespace

@@ -77,7 +77,10 @@ void LightMap::build(const Camera& camera, Rgb ambient, std::span<const LightSou
     const float bottom = camera.bottom() + kMargin;
     resolved_.clear();
     for (const auto& light : lights) {
-        if (light.x < left || light.x > right || light.y < top || light.y > bottom) {
+        // (noxcpp) A light with a reach of its own past the margin (a script mode's) counts while it
+        // reaches the view.
+        const float over = light.cone ? 0.0f : std::max(0.0f, light.reach - kMargin);
+        if (light.x < left - over || light.x > right + over || light.y < top - over || light.y > bottom + over) {
             continue;
         }
         float intensity = std::min(light.intensity, kMaxIntensity);
@@ -92,9 +95,15 @@ void LightMap::build(const Camera& camera, Rgb ambient, std::span<const LightSou
             continue;
         }
         // The formula's parts: the radius it reaches, floor(I) for the falloff, and min(I, 31) + 4 over it.
-        const float radius = lightRadius(intensity);
-        const float whole = std::floor(intensity);
+        float radius = lightRadius(intensity);
+        float whole = std::floor(intensity);
         const float numerator = std::min(intensity, kIntensityCap) + kThreshold;
+        if (light.reach > 0 && !light.cone) {
+            // (noxcpp) A reach of its own: floor(I) in the falloff stood in for by the width at which
+            // the formula reaches the threshold at `reach` (numerator / (1 + falloff r^2 / w^2) = 4).
+            radius = light.reach;
+            whole = radius * std::sqrt(kFalloff / (numerator / kThreshold - 1));
+        }
         Resolved& resolved = resolved_.emplace_back(Resolved{light.x, light.y, radius, whole, numerator, light.color, light.anti});
         // A cone's kite reaches the drawable's whole radius (LightRadius: truncated).
         const int coneRadius = light.cone ? lightcone::radiusOf(intensity) : 0;
@@ -120,9 +129,13 @@ void LightMap::build(const Camera& camera, Rgb ambient, std::span<const LightSou
             }
             continue;
         }
-        // Every lattice point in the light's bounding square; those outside its circle are skipped.
-        for (int j = latticeFloor(light.y - radius); j <= latticeFloor(light.y + radius) + 1; ++j) {
-            for (int i = latticeFloor(light.x - radius); i <= latticeFloor(light.x + radius) + 1; ++i) {
+        // Every lattice point in the light's bounding square on the grid; those outside its circle are skipped.
+        const int j0 = std::max(latticeFloor(light.y - radius), originJ_);
+        const int j1 = std::min(latticeFloor(light.y + radius) + 1, originJ_ + height_ - 1);
+        const int i0 = std::max(latticeFloor(light.x - radius), originI_);
+        const int i1 = std::min(latticeFloor(light.x + radius) + 1, originI_ + width_ - 1);
+        for (int j = j0; j <= j1; ++j) {
+            for (int i = i0; i <= i1; ++i) {
                 const int gx = i - originI_;
                 const int gy = j - originJ_;
                 if (gx < 0 || gy < 0 || gx >= width_ || gy >= height_) {

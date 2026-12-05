@@ -25,6 +25,7 @@
 
 #include <SDL3/SDL.h>
 
+#include "accessibility.hpp"
 #include "audio.hpp"
 #include "bloom.hpp"
 #include "browser_screen.hpp"
@@ -60,6 +61,7 @@
 #include "map_vote_window.hpp"
 #include "menus.hpp"
 #include "minimap.hpp"
+#include "mod_images.hpp"
 #include "mode_ui.hpp"
 #include "motd_window.hpp"
 #include "mouse_handover.hpp"
@@ -78,10 +80,12 @@
 #include "quest_windows.hpp"
 #include "quit_menu.hpp"
 #include "rank_board.hpp"
+#include "replay_view.hpp"
 #include "screen_particles.hpp"
 #include "server_options.hpp"
 #include "sight.hpp"
 #include "spell_chant.hpp"
+#include "subtitles.hpp"
 #include "spell_limits.hpp"
 #include "spellbook.hpp"
 #include "sprite_cache.hpp"
@@ -89,6 +93,7 @@
 #include "text.hpp"
 #include "thing_art.hpp"
 #include "trade_screens.hpp"
+#include "updater.hpp"
 #include "view3d.hpp"
 #include "weather.hpp"
 
@@ -216,9 +221,18 @@ struct App {
     };
     std::unique_ptr<InstallTables> installTables;
     std::uint32_t gameDataHash = 0;
+    /// (Client level 18) The game's mod's own texts (its strings.patch: label, text; level 19: its
+    /// texts in our language over them), over nox.csf for the game (applyModStrings); empty: none.
+    std::vector<std::pair<std::string, std::u16string>> modStrings;
+    /// (Client level 19) The game's mod's own sounds' names (a type's AUDIOLOOP of mod:<name>);
+    /// null: none. Their samples are the sound engine's (Audio::useModSounds).
+    std::shared_ptr<const nox::things::ModSoundBank> modSounds;
     SpellLimits spellLimits; ///< live: spells refused while our last one is out (the HUD marks them)
     std::unique_ptr<nox::video::VideoBag> bag;
     std::unique_ptr<SpriteCache> sprites;
+    /// (noxcpp) The hosted mod's own pictures the windows ask for by name (mod_images.hpp), made at
+    /// the first such draw.
+    std::unique_ptr<ModImages> modImages;
     std::unique_ptr<GpuShaders> shaders; ///< our shaders on SDL's GPU renderer
     SDL_Texture* white = nullptr;        ///< the white pixel smooth effects draw on
     std::unique_ptr<Bloom> bloom;        ///< the effects' bloom (GPU renderer; --no-bloom)
@@ -237,7 +251,7 @@ struct App {
     /// The types the scene names itself (live_scene.cpp: NewPlayer for NPCs, the skull and crown
     /// over a player, the carried flag, the Glyph the cursor's pick treats apart; main.cpp's
     /// chooseCursor: the Mimic, asleep), looked up in `art` once each.
-    ThingArt::Named newPlayerArt, skullArt, crownArt, flagArt, glyphArt, mimicArt;
+    ThingArt::Named newPlayerArt, skullArt, crownArt, flagArt, glyphArt;
     nox::map::MapFile map;
     std::unique_ptr<MapView> view;
     Camera camera;
@@ -367,6 +381,7 @@ struct App {
     int serverOptionsPage = 0;                          ///< --server-options-page N: on that page (ServerOptions::showPageForTest)
     std::string askPasswordTest;                        ///< --ask-password HOST (with --browse): the join's password dialog for HOST
     bool openInventory = false;                         ///< --open-inventory: likewise (tests)
+    int openOptionsPage = -1; ///< (noxcpp) --open-options N: Options on its page N, once in the game (tests)
     bool openController = false;                        ///< (noxcpp) --open-controller: the Controller screen, once in the game (tests)
     std::optional<int> openBook;                        ///< --open-book [N]: the book, at entry N's page (tests)
     /// --mouse-script "MS down|up|rdown|rup|move|esc|goto X Y; ...": the left (or right: moving) button
@@ -394,9 +409,23 @@ struct App {
     std::uint32_t awardTest = 0; ///< --award-test N: spell N awarded as a quest does (shown, to the bars), 2 s in
     bool dropEquipped = false;   ///< --drop-equipped: what we wear and hold taken off, 1.5 s in (tests)
     bool quitRequested = false;
+    /// (noxcpp) The in-client updater (updater.hpp): null without updateloc.txt, with the check off
+    /// or --no-update-check; the start-up's gate on it.
+    std::unique_ptr<Updater> updater;
+    UpdateGateState updateGateState;
+    bool noUpdateCheck = false; ///< --no-update-check
     nox::client::PlayerProfile profile;     ///< for joining from the browser
     std::filesystem::path mapCache;
     std::unique_ptr<LiveSession> live;
+    /// (noxcpp) A replay being watched (replay_view.hpp): `live` is its session; null in a game.
+    std::unique_ptr<ReplayView> replay;
+    /// (noxcpp) Record Games (Options' More page; noxcore.cfg's RecordGames, off unless set): every
+    /// game played recorded into replays\ (replay_file.hpp). --record turns it on for one run.
+    bool recordGames = false;
+    bool recordRun = false; ///< --record
+    /// (noxcpp) Our host's calls into our client, recorded as they run (replay_host_calls.hpp), while
+    /// a game we host is recorded.
+    std::unique_ptr<nox::server::HostClient> hostCallRecorder;
     /// Each mode's UI (mode_ui.hpp), by its mode's id: made with the game windows, for the program's life.
     std::vector<std::pair<std::string, std::unique_ptr<ModeUi>>> modeUis;
     /// A mode's --fake-* screen asked for (fakeScreen kFakeModeScreen): its flag as typed.
@@ -441,6 +470,12 @@ struct App {
     double lastHeartBeat = -1e9;           ///< game frame of the last low-health heartbeat
     std::string speaking;                  ///< the NPC dialog or shop greeting being spoken
     std::size_t speakingVariant = 0;       ///< its string's variant (the dialog window shows that one)
+    /// (noxcpp) Options' Subtitles (subtitles.hpp): the voiced lines' texts by voice file, the one
+    /// shown, and this frame's chat bubbles' texts' hashes (drawChatBubbles: a subtitle whose text a
+    /// bubble shows is left out).
+    VoiceLines voiceLines;
+    Subtitles subtitles;
+    std::vector<std::size_t> bubblesShown;
     std::mt19937 rng{std::random_device{}()}; ///< the client's own random picks (Str_GetString's variant)
     std::unique_ptr<Hud> hud;         ///< live: bars and the spell bar
     std::unique_ptr<Minimap> minimap; ///< live: the map (TAB; 1 / 2 zoom)
@@ -499,6 +534,8 @@ struct App {
     /// Games we host (solo, quest and editor sessions too) figure their floats as the original's x87
     /// (Options' More page, Exact Original Maths; noxcore.cfg's ExactMaths; off: VD-37).
     bool exactMaths = true;
+    bool updateCheck = true;    ///< (noxcpp) Check for Updates (Options' More page; updater.hpp)
+    bool updatePackaged = false; ///< ...and an updateloc.txt beside the exe for it to act on (else greyed)
     /// Options' Display (0 windowed, 1 fullscreen windowed, 2 fullscreen) and VSync: applyDisplay.
     int display = 0;
     bool vsync = true;
@@ -638,7 +675,26 @@ struct App {
         bool trap = false; ///< a wizard's trap with an at-location spell, waiting to be placed (quickbarTrapButtonProc)
     };
     std::optional<Armed> armed;
-    Anchors anchors;                  ///< this frame's drawables, for effects that follow them
+    /// (noxcpp, client level 18) The game's mod abilities by their number on the bars and in the
+    /// book (client::kModAbilityTag | the index here: an id keeps its number for the game, at most
+    /// kMaxModBarAbilities), each as the mode last showed it (ScriptModeUi::update), and the book's
+    /// mod tab (those granted now, in the mode's order). `modBarsMod`: the mod whose kept places
+    /// were put on the bars this game ("": none yet).
+    struct ModBarAbility {
+        std::string id, title, icon;
+        std::uint16_t cooldown = 0, left = 0;
+        std::uint8_t granted = 0xFF; ///< its slot among the mode's grants now; 0xFF: not granted
+        std::uint8_t target = 0;     ///< uimsg::AbilityTarget's
+    };
+    static constexpr std::size_t kMaxModBarAbilities = 64;
+    std::vector<ModBarAbility> modBarAbilities;
+    std::vector<std::uint32_t> modBookEntries;
+    std::uint32_t modBarVersion = ~0u;
+    std::string modBarsMod;
+    /// The key whose press fires the controls being handled (a "hold" mod ability used from the
+    /// bars is let go with it); none: not a key's.
+    std::optional<SDL_Scancode> controlKey;
+    Anchors anchors;                 ///< this frame's drawables, for effects that follow them
     bool fxDemo = false;              ///< --fx-demo: the viewer plays a set of effects on a loop
     std::uint32_t fxDemoNext = 0;     ///< the frame of the next round
     std::uint32_t fxDemoFrame = 0;    ///< the last frame the demo sent its held beams
@@ -760,6 +816,12 @@ struct App {
     /// codes nox.cfg's names stand for (InputBindings::keyCode's; 0: none).
     std::array<std::string, 4> modAbilityKeyNames{"3", "4", "5", "6"};
     std::array<std::uint32_t, 4> modAbilityKeys{0x04, 0x05, 0x06, 0x07};
+    /// (noxcpp) The keys the player gave mods' hotkeys (UI API 7, mod_hotkeys.hpp; noxcore.cfg's
+    /// ModHotkey.<mod>.<hotkey> lines, Extras): by setting name to nox.cfg's key name (None: no key).
+    std::map<std::string, std::string> modHotkeys;
+    /// (noxcpp) The key that keeps this game's replay (noxcore.cfg's ReplayKeepKey, mod_hotkeys.hpp:
+    /// nox.cfg's key name, None: no key; Input Config's NoX Core row).
+    std::string replayKeepKey = "F8";
     /// The game text's faces (text.hpp's GameFonts: before the Fonts, so it outlives them), and the
     /// Fonts that stand for default.fnt (`font`, most text) and large.fnt (`largeFont`, the menus'
     /// large text). Their faces are switched in place by Original Style Fonts and Use HD Images
@@ -960,6 +1022,14 @@ void sendChat(App& app, const std::string& typed, bool team);
 void clientQuit(App& app);
 void joinLive(App& app, const std::string& host);
 void startLive(App& app, const std::string& host);
+/// (noxcpp) Replays (replay_view.hpp): the replay `file` played (the menus' Watch, --replay); why not
+/// when it can't be. A game's recording begun (Record Games), at its join.
+std::optional<std::string> startReplay(App& app, const std::filesystem::path& file);
+/// The replay watched moved to `ms` (forward: decoded on; back: started again from a keyframe).
+void seekReplay(App& app, std::uint32_t ms);
+/// This game's replay kept (never rotated out): its key in a game (F8 unless the player gave another:
+/// App::replayKeepKey), "replay keep" in the console. False: none is being recorded.
+bool keepReplay(App& app);
 
 // quickbar.cpp
 void noteCast(App& app, std::uint32_t spell);
@@ -987,6 +1057,23 @@ void drawFlight(App& app);
 void bookEvents(App& app);
 void loadBars(App& app);
 void saveBars(App& app);
+/// (Client level 18) The bars' number of the mod ability `id` (client::kModAbilityTag | its index
+/// in App::modBarAbilities, added if new); 0: the table is full.
+std::uint32_t modBarId(App& app, std::string_view id);
+/// (Client level 18) The mod ability numbered `barId` on the bars used now at the cursor's world
+/// point (an aimed one's click, the pad's fire); the "can't" sound when it isn't granted now.
+void useModBarAbility(App& app, std::uint32_t barId);
+/// (Client level 18) How the HUD and the book draw the mod ability numbered `id` on the bars.
+Hud::ModLook modSlotLook(App& app, std::uint32_t id);
+/// (Client level 18) The mod ability `id` put on the bars where the mode asked (set 0-4; slot 0-4,
+/// or 0xFF: the set's first empty; else the first empty anywhere), unless a slot holds it.
+void placeModAbility(App& app, std::string_view id, std::uint8_t set, std::uint8_t slot);
+/// (Client level 18) Mod `mod`'s kept places on our character's bars put in (once a game, when its
+/// character is the mod's own: modBarsKept), where the slots are empty.
+void loadModBars(App& app, std::string_view mod);
+/// Whether the character we play is mod `mod`'s own (mod_bars.hpp): its server said so, or its
+/// file lies in a mod's saves folder.
+bool modBarsKept(const App& app, std::string_view mod);
 bool leftMouse(App& app, bool down, float x, float y);
 /// (noxcpp) The bar's spell being dragged let go off the bar, as the mouse's release there: the
 /// slot it came from emptied (the game controller's drop off the bar).
@@ -1023,6 +1110,7 @@ void drawCreatureBar(SDL_Renderer* r, const Camera& cam, const CreatureBar& bar,
 void drawMinionDots(App& app);
 void drawDamageNumbers(App& app);
 void drawChatBubbles(App& app, std::uint32_t frame);
+void drawSubtitles(App& app);
 std::string liveTooltip(App& app);
 void drawTooltip(App& app, bool below = false);
 
@@ -1069,8 +1157,9 @@ void padPress(App& app, const pad::PadEdge& edge);
 void padAction(App& app, pad::PadAction action, bool down);
 /// The HUD's pad prompts (the slots' and potions' buttons) while the pad is the device in use, else null.
 const pad::HudPrompts* padHudPrompts(App& app);
-/// An action's prompt (its button, after the modifier's when it's on that layer), as named now.
-pad::PromptLabels padPrompt(const App& app, std::string_view action);
+/// An action's prompt (its button, after the modifier's when it's on that layer), as named now;
+/// `warrior`: the buttons a warrior's pad does it on (pad_remap.hpp's actionButtonsFor, VD-85).
+pad::PromptLabels padPrompt(const App& app, std::string_view action, bool warrior = false);
 // (pad/pad_menu.cpp: the pad in the menus and the game's windows)
 /// A pad button's press while a menu or a game window has the pad (padMenusUp): the D-pad, MenuAccept
 /// and the tabs go on as a nav event (gui::navEvent: `event` becomes it), for the Gui that has the

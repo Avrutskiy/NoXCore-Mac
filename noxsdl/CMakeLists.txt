@@ -114,6 +114,8 @@ add_executable(noxsdl WIN32
     src/inventory.cpp
     src/inventory_grid.cpp
     src/item_names.cpp
+    src/mod_hotkeys.cpp
+    src/mod_images.cpp
     src/summon_window.cpp
     src/trade_screens.cpp
     src/light_cone.cpp
@@ -136,6 +138,9 @@ add_executable(noxsdl WIN32
     src/character_play.cpp
     src/mods_folder.cpp
     src/menus_modes.cpp
+    src/menus_restore.cpp
+    src/menus_replays.cpp
+    src/updater.cpp
     src/mode_list.cpp
     src/script_mode_ui.cpp
     src/menus_wolchat.cpp
@@ -172,6 +177,7 @@ add_executable(noxsdl WIN32
     src/quickbar.cpp
     src/quit_menu.cpp
     src/rank_board.cpp
+    src/replay_view.cpp
     src/screen_particles.cpp
     src/server_options.cpp
     src/server_options_advanced.cpp
@@ -180,6 +186,7 @@ add_executable(noxsdl WIN32
     src/wall_grid.cpp
     src/spell_chant.cpp
     src/spellbook.cpp
+    src/subtitles.cpp
     src/spell_limits.cpp
     src/sprite_cache.cpp
     src/stb_truetype.cpp

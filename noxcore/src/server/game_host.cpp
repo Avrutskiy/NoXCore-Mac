@@ -8,6 +8,7 @@
 #include "noxcore/io/byte_reader.hpp"
 #include "noxcore/io/byte_writer.hpp"
 #include "noxcore/io/file.hpp"
+#include "noxcore/strings/l10n.hpp"
 #include "noxcore/lobby/extended.hpp"
 #include "noxcore/map/map_file.hpp"
 #include "noxcore/map/sections.hpp"
@@ -140,15 +141,35 @@ GameHost::Options requireGameData(GameHost::Options o)
     // that read them play, whatever the mode said. An older one is refused at its join (the
     // too-old notice), a stock one held out with the NoX Core-only notice: either would read the
     // install's thing.bin where this game reads another.
-    if (o.modeData && std::ranges::any_of(o.modeData->files(), [](const things::DataFileBytes& f) { return things::clientReadsDataFile(f.kind); })) {
+    if (o.modeData && o.modeData->clientReads()) {
         o.minClientLevel = std::max(o.minClientLevel, lobby::kGameDataLevel);
         if (!o.stockRefusal) {
-            o.stockRefusal = GameHost::Options::StockRefusal{
-                "This game is a NoX Core mod with its own game data. Get the free NoX Core client from noxhub.net and join again."};
+            o.stockRefusal = GameHost::Options::StockRefusal{stockRefusalNotice()};
         }
+    }
+    // (Client level 18) A mod's own pictures or texts: only a client that reads them.
+    if (o.modeData && std::ranges::any_of(o.modeData->files(), [](const things::DataFileBytes& f) { return things::isModArtFile(f.kind); })) {
+        o.minClientLevel = std::max(o.minClientLevel, lobby::kModArtLevel);
+    }
+    // (Client level 19) Its sounds or per-language texts likewise.
+    if (o.modeData && o.modeData->needsModSoundLevel()) {
+        o.minClientLevel = std::max(o.minClientLevel, lobby::kModSoundLevel);
     }
     return o;
 }
+
+} // namespace
+
+std::string stockRefusalNotice()
+{
+    // The English line always (the server never knows a stock client's language, and its fonts and
+    // code page show English); the host's language's text as a second line when it has one.
+    static constexpr l10n::Key kNotice = NOX_TRK("server.stock_refusal", "This game uses a NoX Core game mode. Get NoX Core at noxhub.net");
+    const l10n::Slot& s = l10n::slotOf(kNotice);
+    return s.text == s.en ? s.en : s.en + "\n" + s.text;
+}
+
+namespace {
 
 /// (noxcpp's) Whether `thing` is within GameHost::kServerReach of the player's `unit`, centre to
 /// centre (as the stock client measures its 75).
@@ -192,6 +213,7 @@ GameHost::GameHost(const things::ThingDb& things, const std::filesystem::path& m
                        .autoRespawn = options_.autoRespawn,
                        .wolGame = options_.wolGame,
                        .soundSets = options_.soundSets,
+                       .modSounds = options_.modeData ? options_.modeData->sounds().get() : nullptr,
                        .frameSounds = 0x80, // (the "AudEvent" class: afterFrame frees it)
                        .questScreens = options_.questScreens,
                        .questSaves = options_.questSaves,
@@ -778,6 +800,7 @@ void GameHost::afterFrame()
         sendReports(peer, *unit);
     }
     server_.world().sounds().clear(); // (the frame's list freed)
+    server_.world().modSoundEvents().clear();
 }
 
 // The frame's sounds a player in the game hears (netUpdateRemotePlr), to it.
@@ -810,6 +833,11 @@ void GameHost::sendHeardSounds(std::uint8_t peer, const HostedPlayer& p, ServerO
     }
     std::vector<std::uint8_t>& heard = updateScratch_.sounds;
     soundsFor(world, server_.soundTable(), l, heard);
+    // (noxcpp, client level 19) The game's mod's own sounds, in NoX Core's own message after the
+    // game's (a game that has them lets in no client below 19).
+    if (world.modSounds && transport_.clientLevel(peer) >= lobby::kModSoundLevel) {
+        modSoundsFor(world, l, heard);
+    }
     if (!heard.empty()) {
         transport_.sendUnreliable(peer, heard); // (Net_QueueMsg: the frame's packet)
     }
@@ -2055,33 +2083,67 @@ void GameHost::sendDataSet(std::uint8_t peer)
             set.files.push_back({f.kind, static_cast<std::uint32_t>(f.bytes.size()), f.crc, merged, f.digest});
         }
     }
+    // (Client level 19) Its texts in the client's language, when the mod has them: the set's hash
+    // tells that language's set from another's (a client keeps a set it has read by its hash).
+    if (const things::DataFileBytes* l = languageFileFor(peer)) {
+        set.files.push_back({l->kind, static_cast<std::uint32_t>(l->bytes.size()), l->crc, 0, l->digest});
+        std::uint32_t h = set.hash;
+        for (int i = 0; i < 4; ++i) {
+            h = (h ^ ((l->crc >> (8 * i)) & 0xFFu)) * 16777619u;
+        }
+        set.hash = h == 0 ? 1u : h;
+    }
     // (The joining player isn't among players_ yet: straight to the transport, as its USE_MAP.)
     if (!set.files.empty() && transport_.identified(peer)) {
         transport_.sendReliable(peer, net::gamedata::encodeSet(set));
     }
 }
 
+const things::DataFileBytes* GameHost::languageFileFor(std::uint8_t peer) const
+{
+    // (Client level 19: only such a client is in a game that has them.)
+    if (!options_.modeData || options_.modeData->languages().empty() || transport_.clientLevel(peer) < lobby::kModSoundLevel) {
+        return nullptr;
+    }
+    return options_.modeData->languageFile(transport_.clientLanguage(peer));
+}
+
 void GameHost::onNoxcppGameData(std::uint8_t peer, std::span<const std::uint8_t> m)
 {
     // A client's kWant: the files of the set it has no copy of, sent in order. Anything else (a
     // game without the data, a kind the set hasn't, a second ask while one goes) is let go.
+    // (Client level 18) kWantFrom: each from an offset, a big file's download taken up again.
     const auto framed = net::gamedata::unframe(m);
-    if (!framed || framed->sub != net::gamedata::kWant || !options_.modeData || !transport_.identified(peer) ||
-        dataSenders_.contains(peer)) {
+    if (!framed || (framed->sub != net::gamedata::kWant && framed->sub != net::gamedata::kWantFrom) || !options_.modeData ||
+        !transport_.identified(peer) || dataSenders_.contains(peer)) {
         return;
     }
-    const auto kinds = net::gamedata::decodeWant(framed->rest);
-    if (!kinds || kinds->empty()) {
+    std::optional<std::vector<net::gamedata::WantFrom>> wants;
+    if (framed->sub == net::gamedata::kWantFrom) {
+        if (transport_.clientLevel(peer) >= lobby::kModArtLevel) {
+            wants = net::gamedata::decodeWantFrom(framed->rest);
+        }
+    } else if (const auto kinds = net::gamedata::decodeWant(framed->rest)) {
+        wants.emplace();
+        for (const things::DataFile k : *kinds) {
+            wants->push_back({k, 0});
+        }
+    }
+    if (!wants || wants->empty()) {
         return;
     }
     DataSender s;
-    for (const things::DataFile k : *kinds) {
-        const things::DataFileBytes* f = things::clientReadsDataFile(k) ? options_.modeData->find(k) : nullptr;
-        if (!f) {
+    for (const net::gamedata::WantFrom& w : *wants) {
+        const things::DataFileBytes* f = w.kind == things::DataFile::StringsLanguage ? languageFileFor(peer)
+                                         : things::clientReadsDataFile(w.kind)        ? options_.modeData->find(w.kind)
+                                                                                      : nullptr;
+        if (!f || w.offset >= f->bytes.size()) {
             return;
         }
         s.files.push_back(f);
+        s.starts.push_back(w.offset);
     }
+    s.offset = s.starts.front();
     dataSenders_.emplace(peer, std::move(s));
     // The player watches its download, as a map request's does (watchForDownload: back in play as
     // after one, a mode's say at its ready). A client with every file at hand never asks.
@@ -2105,7 +2167,8 @@ void GameHost::dataSendFrame()
             s.offset += static_cast<std::uint32_t>(n);
             if (s.offset >= f->bytes.size()) {
                 s.files.erase(s.files.begin());
-                s.offset = 0;
+                s.starts.erase(s.starts.begin());
+                s.offset = s.starts.empty() ? 0 : s.starts.front();
             }
         }
         it = s.files.empty() ? dataSenders_.erase(it) : std::next(it);
@@ -2199,7 +2262,15 @@ void GameHost::onClientReady(std::uint8_t peer)
         if (!r->second.until) {
             r->second.until = nowMs_ + (options_.stockRefusal ? options_.stockRefusal->holdMs : 15000u);
             if (options_.stockRefusal) {
-                sendImportant(peer, World::textMessage(strings::fromUtf8(options_.stockRefusal->notice), 0));
+                // (A text line each of its lines: the English, then the host's language's.)
+                const std::string& notice = options_.stockRefusal->notice;
+                for (std::size_t at = 0; at <= notice.size();) {
+                    const std::size_t end = std::min(notice.find('\n', at), notice.size());
+                    if (end > at) {
+                        sendImportant(peer, World::textMessage(strings::fromUtf8(std::string_view(notice).substr(at, end - at)), 0));
+                    }
+                    at = end + 1;
+                }
             }
         }
         players_[peer].watchingForDownload = false;
@@ -2273,26 +2344,27 @@ void GameHost::onIncomingClient(std::uint8_t peer)
         camperReset(world, *unit, server_.clock().frame());
     }
     // The message of the day, in a network game not a quest (playerSendMOTD). (noxcpp: a stock
-    // player held out by Options::stockRefusal gets the refusal's notice as its message instead,
-    // in any game: its text line goes too, should a client not show this one.)
+    // player held out by Options::stockRefusal gets the refusal's notice's first line, the English,
+    // as its message instead, in any game: the stock message of the day shows its bytes as Latin-1,
+    // so the host's language's line goes only as a text line. Its text lines go too, should a
+    // client not show this one.)
     if (options_.stockRefusal && refused_.contains(peer)) {
-        // (Each of its lines at most 255 bytes, cut on a whole UTF-8 character: the stock client
-        // copies a line into 256 bytes unchecked, OB-370. The host's own motd.txt goes as it is.)
+        // (At most 255 bytes a line, cut on a whole UTF-8 character: the stock client copies a
+        // line into 256 bytes unchecked, OB-370. The host's own motd.txt goes as it is.)
         std::vector<std::uint8_t> text;
         std::size_t line = 0;
-        const std::string& notice = options_.stockRefusal->notice;
+        const std::string& whole = options_.stockRefusal->notice;
+        const std::string_view notice = std::string_view(whole).substr(0, whole.find('\n'));
         for (std::size_t i = 0; i < notice.size();) {
             const auto c = static_cast<std::uint8_t>(notice[i]);
             const std::size_t n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
             const std::size_t len = std::min(n, notice.size() - i);
-            if (c == '\n') {
-                line = 0;
-            } else if (line + len > 255) {
+            if (line + len > 255) {
                 text.push_back('\n');
                 line = 0;
             }
             text.insert(text.end(), notice.begin() + static_cast<std::ptrdiff_t>(i), notice.begin() + static_cast<std::ptrdiff_t>(i + len));
-            line += c == '\n' ? 0 : len;
+            line += len;
             i += len;
         }
         text.push_back(0);

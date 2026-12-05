@@ -156,6 +156,34 @@ public:
     using Tracer = std::function<void(bool outgoing, std::span<const std::uint8_t> message)>;
     void setTracer(Tracer tracer) { tracer_ = std::move(tracer); }
 
+    // ---- (noxcpp) replays (replay_file.hpp, replay_player.hpp)
+    /// Called with each payload the transport hands the decoder (decrypted, in order, each once),
+    /// before it's decoded: a recorder's tap.
+    using PayloadTap = std::function<void(std::span<const std::uint8_t> payload)>;
+    void setPayloadTap(PayloadTap tap) { payloadTap_ = std::move(tap); }
+    /// A replay's client: no transport and nothing sent; connected from the start (waiting for its
+    /// map), the server's leave, kick or timeout only noted, the silence never watched.
+    void startReplay(std::uint32_t nowMs);
+    bool replaying() const noexcept { return replay_; }
+    /// A recorded payload, decoded as if received at `nowMs`.
+    void replayPayload(std::span<const std::uint8_t> payload, std::uint32_t nowMs)
+    {
+        nowMs_ = nowMs;
+        handlePayload(payload);
+    }
+    /// USE_MAP's CRC of the map asked for last.
+    std::uint32_t mapCrc() const noexcept { return mapCrc_; }
+    /// Each NoX Core mode message as it goes to its handler (setNoxcppHandler's), for a replay to
+    /// hand them again after a seek (replayNoxcppMessage).
+    void setNoxcppTap(std::function<void(std::span<const std::uint8_t>)> tap) { noxcppTap_ = std::move(tap); }
+    /// A mode message handed to its handler again (a replay's seek: the modes' sides caught up).
+    void replayNoxcppMessage(std::span<const std::uint8_t> m);
+    /// What the decoder knows of the game (the world, aliases, frame, players, map...), copied: a
+    /// replay's keyframes. Never written to a file (it's this build's own).
+    struct DecodeState;
+    std::shared_ptr<const DecodeState> saveDecodeState() const;
+    void restoreDecodeState(const DecodeState& state);
+
     // ---- actions
     void say(std::string_view utf8, bool teamOnly = false);
     /// Runs toward `direction` (0-255, Nox's facing units) until stopped with nullopt.
@@ -291,7 +319,8 @@ public:
     /// The weapon-swap key (client_invAlterWeapon): takes the equipped weapon off; when
     /// the server says it's off, the secondary goes on and the old one becomes the secondary
     /// (else the old one just becomes it). With nothing in hand, puts the secondary on. A quiver
-    /// as the secondary swaps quivers instead.
+    /// as the secondary swaps quivers instead. (noxcpp, VD-84: the secondary's equip refused, or
+    /// unanswered by a server heard meanwhile, the weapon taken off goes back on, the swap over.)
     /// Whether it did anything (the game's NextWeapon sound plays then).
     bool swapWeapons();
     /// A swap under way (a weapon coming off to have the secondary put on, or the secondary
@@ -513,6 +542,10 @@ public:
     {
         hostGameData_ = std::move(host);
     }
+    /// (noxcpp) While the handler runs: whether the set's file of that index came whole over the wire
+    /// (asked for from its first byte), so the payloads hold it; false for one from the host, our
+    /// cache or a download taken up from its ".partial".
+    bool gameDataFromWire(std::size_t index) const noexcept { return index < gameDataFromWire_.size() && gameDataFromWire_[index]; }
     /// The game's data set as the handler took it (its hash); 0: the install's files.
     std::uint32_t gameDataHash() const noexcept { return gameDataHash_; }
     /// Whether the set the server told is still coming (the map waits for it).
@@ -584,6 +617,18 @@ private:
     void sendTryJoin(std::uint32_t nowMs);
     std::uint16_t swappingOut_ = 0; ///< g_guiInvEquippedWeaponDrawable: the weapon being taken off
     std::uint16_t pendingSecondary_ = 0; ///< it, to become the secondary once the other is on
+    std::uint32_t swapStepAt_ = 0;       ///< (noxcpp, VD-84) when the swap's secondary was asked on
+    /// (noxcpp, VD-84) A swap given up on unanswered: its secondary (till its late equip, once), and
+    /// the weapon asked back on; over at that weapon's report or the next equip or take-off asked.
+    struct SwapLate {
+        std::uint16_t secondary = 0;
+        std::uint16_t back = 0;
+    } swapLate_;
+    /// (noxcpp, VD-84) The swap's equip refused: the weapon taken off back on, the swap over.
+    /// Whether it was asked back on.
+    bool swapRefused();
+    /// (noxcpp, VD-84) The secondary's equip's wait for its report (tick).
+    void swapWait(std::uint32_t nowMs);
     std::uint16_t lastQuiver_ = 0;       ///< g_guiInvLastQuiverNetCode: put back on with a bow
     std::uint16_t previousSecondary_ = 0; ///< restored if the server refuses a new one
 
@@ -598,6 +643,7 @@ private:
     GameDataHandler gameDataHandler_;
     std::function<std::optional<std::vector<std::uint8_t>>(things::DataFile, std::uint32_t)> hostGameData_;
     std::uint32_t gameDataHash_ = 0;
+    std::vector<bool> gameDataFromWire_; ///< (gameDataFromWire: while the handler runs)
     bool gameDataRefused_ = false; ///< (failGameData: no map loaded after it)
     struct GameDataIn {
         bool pending = false;                     ///< told, not all in
@@ -605,6 +651,9 @@ private:
         std::vector<things::DataFileBytes> files; ///< the set's, in its order (the ones coming still empty)
         std::vector<std::uint32_t> sizes;         ///< each one's size, as told
         std::vector<std::size_t> wanted;          ///< files' indices asked for, in the order they come
+        std::vector<std::size_t> written;         ///< (level 18) each one's bytes kept in its ".partial"
+        std::vector<bool> fromWire;               ///< each one asked for from its first byte
+        bool resumable = false;                   ///< (level 18) the server takes kWantFrom
         std::vector<std::uint8_t> heldUseMap;     ///< the USE_MAP that came meanwhile
         std::size_t received = 0, total = 0;      ///< (gameDataProgress)
     } gameData_;
@@ -712,6 +761,11 @@ private:
     /// Our own sends (SAVE_SERVER), the server's xfer.hpp; made at the first.
     std::unique_ptr<server::Xfers> sends_;
     bool closingForSave_ = false; ///< the client marked closing (questQuit)
+    // (noxcpp) Replays.
+    PayloadTap payloadTap_;
+    std::function<void(std::span<const std::uint8_t>)> noxcppTap_;
+    bool replay_ = false;
+    std::uint32_t mapCrc_ = 0;
 };
 
 } // namespace nox::client

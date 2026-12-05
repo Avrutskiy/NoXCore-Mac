@@ -5,6 +5,9 @@
 #pragma once
 
 #include "campaign_mod.hpp" // (campaignTitleOf, campaignMapPath: a mod's campaign, one rule)
+#include "lighting.hpp"
+#include "mod_hotkeys.hpp"
+#include "pad/pad_bindings.hpp"
 
 #include "noxcore/modes/mode.hpp"
 
@@ -79,6 +82,51 @@ public:
     {
         (void)app;
         (void)renderer;
+    }
+    /// (noxcpp) Each frame in the 2D view with the game's effects over the scene (`bloom`: again into
+    /// the bloom pass, the glows alone): a script mode's particles (client level 17).
+    virtual void drawEffects(App& app, SDL_Renderer* renderer, bool bloom)
+    {
+        (void)app;
+        (void)renderer;
+        (void)bloom;
+    }
+    /// (noxcpp) Each frame's lights: a mode's own added to `out` (a script mode's, client level 17).
+    virtual void addLights(App& app, std::vector<LightSource>& out)
+    {
+        (void)app;
+        (void)out;
+    }
+    /// (noxcpp) A game controller's button with nothing of the player's bound there on its layer
+    /// (`modifierLayer`), down; or any button up (`down` false): whether a mode's hotkey took it
+    /// (a script UI's, UI API 7).
+    virtual bool padButton(App& app, pad::PadButton button, bool modifierLayer, bool down)
+    {
+        (void)app;
+        (void)button;
+        (void)modifierLayer;
+        (void)down;
+        return false;
+    }
+    /// (noxcpp) Its hotkeys for Options' Input Config (a script UI's, UI API 7), added to `out`.
+    virtual void hotkeyRows(const App& app, std::vector<modkeys::Row>& out) const
+    {
+        (void)app;
+        (void)out;
+    }
+    /// (noxcpp) The player's keys changed (Input Config, nox.cfg): its hotkeys given theirs again.
+    virtual void keysChanged(App& app) { (void)app; }
+    /// (noxcpp, client level 18) Its mod ability `id` used from the quickbar or the book, at the
+    /// cursor's world point (a "hold" one held while `key`, or the left button when `byMouse`, is
+    /// down): whether it's one of its abilities (during the cooldown shown: the "can't" sound,
+    /// nothing sent).
+    virtual bool useModAbility(App& app, std::string_view id, std::optional<SDL_Scancode> key, bool byMouse)
+    {
+        (void)app;
+        (void)id;
+        (void)key;
+        (void)byMouse;
+        return false;
     }
     /// Each frame in the 2D view, over the world and what's drawn over it (names, bars, bubbles),
     /// under the HUD: a mode's labels over things.

@@ -3,6 +3,7 @@
 
 #include "app.hpp"
 #include "character_play.hpp"
+#include "game_data_swap.hpp"
 #include "local_host.hpp"
 
 #include "noxcore/io/file.hpp"
@@ -65,6 +66,7 @@ void bindModeClients(App& app)
             // (Client level 14: a script mode's texts, nox.setText's, over nox.csf for this game.)
             if (app.strings) {
                 app.strings->clearOverlay();
+                applyModStrings(app); // (client level 18: the mod's strings.patch, under the mode's own)
             }
             script->setStrings(app.strings.get());
         }
@@ -81,6 +83,9 @@ void unbindModeClients(App& app)
         app.scriptUi->setStrings(nullptr); // (the game's texts gone from nox.csf's lookups)
     }
     app.scriptUi = nullptr;
+    if (app.modImages) {
+        app.modImages->clear(); // (the mod's pictures' textures go with its game)
+    }
 }
 
 bool isModeFakeFlag(std::string_view flag)

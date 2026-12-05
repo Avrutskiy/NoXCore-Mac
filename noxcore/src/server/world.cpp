@@ -218,6 +218,19 @@ bool clientOnlyType(const things::ThingDef& t)
 
 namespace {
 
+/// noxcpp: an object's kind (ServerObject::kind), worked out once at its making: for a type a
+/// thing.patch added, the game's type it's made like (its LIKE, followed back to the game's:
+/// things::kindOfType, the root every client knows too); any other type, the game's ones included,
+/// its own. A creature's monster.bin record never changes it (a monster.patch's NEW .. LIKE copies
+/// the record's numbers only), as the game keys these ways by the type. (So the ways the game gives a
+/// creature by its type's name go with a mod's creature made like it; the quest's and the field
+/// guide's, read by the name itself, don't.)
+NameId kindOf(const Name& typeName)
+{
+    const std::string_view kind = things::kindOfType(typeName);
+    return kind == typeName.view() ? typeName.id() : Name(kind).id();
+}
+
 /// The type's fields and its CREATE function's, read into `o` (describe's first part); the type
 /// found, or null.
 NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const things::ThingDb& things, std::string_view type, const World& w)
@@ -226,6 +239,7 @@ NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const th
     // server's chop rounding is for the game's figuring, x87.hpp.)
     const util::RoundingScope nearest(false);
     o.typeName = std::string(type);
+    o.kind = kindOf(o.typeName); // (before a creature's spells: they go by it)
     const things::ThingDef* t = things.findThing(type);
     if (t) {
         o.type = static_cast<std::uint16_t>(t - things.things.data() + 1);
@@ -355,7 +369,7 @@ NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const th
                 std::sscanf(s.c_str() + space + 1, "%*d %d", &o.collideArg2);
                 if (o.collideFn == "AudioEventCollide") {
                     // Its sound by name (SmallRockMove), kept as the sound's number.
-                    o.collideArg = static_cast<int>(audio::soundId(std::string_view(s).substr(space + 1)).value_or(0));
+                    o.collideArg = static_cast<int>(soundNumber(w, std::string_view(s).substr(space + 1))); // (noxcpp: or a mod's own)
                 }
                 // A damage type's name after it (the damage types' table, in order).
                 static constexpr std::string_view kTypes[] = {"DAMAGE_BLADE", "DAMAGE_FLAME", "DAMAGE_CRUSH", "DAMAGE_IMPALE", "DAMAGE_DRAIN",
@@ -385,7 +399,7 @@ NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const th
                 // whose 64-bit integer's low dword is 0: no wait, a shot each Action, its spray.)
                 o.wandDelay = static_cast<std::uint32_t>(util::ftol(util::X87::fromDouble(30.0) / rate));
                 o.wandMultiShot = std::string_view(shot) == "MULTI_SHOT";
-                o.wandSound = static_cast<std::uint16_t>(audio::soundId(sound).value_or(0));
+                o.wandSound = static_cast<std::uint16_t>(soundNumber(w, sound)); // (noxcpp: or a mod's own)
             }
         } else if (u && u->starts_with("WandCastUse")) {
             // WandCastUse <charges> <uses a second> <SPELL_NAME> (FPS / it between).
@@ -452,7 +466,7 @@ NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const th
             std::sscanf(s.c_str(), "%63s %127s %63s", fn, arg, sound);
             o.dieFn = fn;
             o.dieType = arg;
-            o.dieSound = static_cast<std::uint16_t>(audio::soundId(sound).value_or(0));
+            o.dieSound = static_cast<std::uint16_t>(soundNumber(w, sound)); // (noxcpp: or a mod's own)
         }
         if (const auto d = t->attribute("DAMAGE")) {
             o.damageFn = std::string(d->substr(0, d->find(' ')));
@@ -739,7 +753,7 @@ static void readActionData(World& w, ServerObject& o, const map::xfer::ActionDat
     std::tie(m.waypointsToX, m.waypointsToY) = pair(b.unknown6);
     m.homeDirection = static_cast<int>(b.unknown7);
     std::tie(m.homeX, m.homeY) = pair(b.unknown8);
-    m.heard = audio::soundId(b.sound).value_or(0); // (utilFindSound)
+    m.heard = soundNumber(w, b.sound); // (utilFindSound; noxcpp: a mod's own by "mod:<name>")
     std::tie(m.heardX, m.heardY) = pair(b.unknown9);
     m.heardAt = rebase(b.frame2);
     m.animFrame = b.unknown10[0];
@@ -1232,7 +1246,7 @@ static ServerObject readObject(const map::ObjectXfer& xfer, std::string_view typ
                 o.maxHealth = 0;
                 o.health = 0;
             }
-            if ((o.flags & ObjFlag::Dead) && o.typeName != "Zombie" && o.typeName != "VileZombie") {
+            if ((o.flags & ObjFlag::Dead) && o.kind != NameId::Zombie && o.kind != NameId::VileZombie) {
                 o.flags |= ObjFlag::NoCollide; // (a body)
             }
             // (monsterOnSpawnSpellcaster) Not for a saved game's copy (switch-to-solo, outside game
@@ -1625,7 +1639,7 @@ void World::linkLive(World& w, const std::vector<std::uint32_t>& placed)
 
 World World::load(const map::MapFile& map, const things::ThingDb& things, std::uint32_t gameFlags, const things::GameData* gameData,
                   const things::ModifierDb* modifiers, const things::MonsterDb* monsterDb, std::int32_t nextScriptId, std::uint32_t frame,
-                  std::vector<std::uint32_t> reserved, bool savedCopy)
+                  std::vector<std::uint32_t> reserved, bool savedCopy, const things::ModSoundBank* modSounds)
 {
     World w;
     w.reservedExtents = std::move(reserved);
@@ -1633,6 +1647,7 @@ World World::load(const map::MapFile& map, const things::ThingDb& things, std::u
     w.switchToSolo = savedCopy; // (the map load's switch-to-solo: the creatures' read tests it)
     w.gameData = gameData;
     w.monsterDb = monsterDb;
+    w.modSounds = modSounds; // (before the objects: a saved creature's heard sound by its name)
     w.modifierDb = modifiers;
     w.thingDb = &things;
     w.nextScriptId_ = nextScriptId;
@@ -1905,6 +1920,12 @@ ServerObject* World::byExtent(ObjectKey extent)
     }
     const auto it = objects_.find(extent);
     return it != objects_.end() && !it->second.gone() ? &it->second : nullptr;
+}
+
+ServerObject* World::storedLoose(ObjectKey extent, std::string_view type)
+{
+    ServerObject* o = extent ? byExtent(extent) : nullptr;
+    return o && o->holder == 0 && !o->pendingDelete && o->typeName == type ? o : nullptr;
 }
 
 void World::noteRenumbered(const ServerObject& o)

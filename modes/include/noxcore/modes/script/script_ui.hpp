@@ -157,6 +157,26 @@
 //                                    buffs' row, the summon cage, the mod's ability strip) are
 //                                    neither drawn nor take the mouse (coversHud)
 //
+// UI API 7 (mode.json's "uiApi": 7; sent only to a client at client level 17 or above that names
+// ModeUi and ModeUi2: ui_proto.hpp's kUiApi7Level) adds, beside nox.api being 7:
+//   nox.hotkey(id, title, key [, pad]) -> given, why  a global hotkey: `key` (nox.cfg's name of a key,
+//                                    "H", "F5", "KP_1"; nil: none but what the player picks) works
+//                                    wherever the mouse is, while no chat or console line is typed;
+//                                    `pad` ("North", "LT + North": a button alone or on the
+//                                    modifier's layer) on a game controller. The program gives it
+//                                    only when nothing of the game's or the player's has it (its
+//                                    bindings, chat macros, the ability strip's keys, the pad's
+//                                    layer), else refuses it (false and why; the player told too):
+//                                    never a key taken from the player. The player may give it
+//                                    another key (the Input Config's section for the mod). The same
+//                                    id again changes it; at most kUiMaxHotkeys
+//   nox.hotkeyName(id) -> key, pad   the key and pad button it has now (nil: none), for a UI to
+//                                    show
+//   ui.hotkey(id, down)              its key or button went down (true) or up (false)
+//
+// Whatever the UI (or none), a client at client level 17 that named ModeUi also runs the script
+// mode's client-side effects (ui_proto.hpp's kFxEmitter...; fx_sim.hpp): fx().
+//
 // The program calls frame() once a frame and draws windows(); a click in one goes to click().
 // Without a server (the map editor's UI preview), runLocal starts a UI from its source, useAssets
 // hands it a mod's assets, receive() feeds it messages as a server would, setSender takes what it
@@ -164,6 +184,7 @@
 #pragma once
 
 #include "noxcore/modes/mode.hpp"
+#include "noxcore/modes/script/fx_sim.hpp"
 #include "noxcore/modes/script/luau_vm.hpp"
 #include "noxcore/modes/script/mod_assets.hpp"
 #include "noxcore/modes/script/ui_proto.hpp"
@@ -334,10 +355,33 @@ struct UiAnim {
 };
 inline constexpr std::size_t kUiMaxAnims = 64;
 
+/// (API 7) A global hotkey a UI asked for (nox.hotkey), and what the program gave it.
+struct UiHotkey {
+    std::string id;    ///< (a-z, 0-9, _; at most 32 bytes)
+    std::string title; ///< (at most 64 bytes)
+    std::string key;   ///< the key asked for (nox.cfg's name; "": none)
+    std::string pad;   ///< the pad button asked for ("North", "LT + North"; "": none)
+    std::string boundKey; ///< the key it has now ("": none)
+    std::string boundPad; ///< the pad button it has now ("": none)
+    std::string refused;  ///< why what it asked for wasn't given ("": given, or nothing asked)
+};
+inline constexpr std::size_t kUiMaxHotkeys = 16;
+/// What the program gives a hotkey (ScriptUiClient::setHotkeyBinder).
+struct UiHotkeyBinding {
+    std::string key, pad, refused;
+};
+
 /// (Client level 8) A mod ability on our strip (ui_proto.hpp's kAbilityBar: nox.grantAbility).
 struct UiAbility {
     uimsg::AbilitySlot slot;
     std::uint16_t left = 0; ///< cooldown frames left now (counted down from what the server sent)
+};
+/// (Client level 18) Where the mode puts a mod ability on our bars (kAbilitySet's place: set 0-4,
+/// slot 0-4 or uimsg::kNoBarPlace for the set's first empty), for an ability new to us.
+struct UiBarPlace {
+    std::string id;
+    std::uint8_t set = 0;
+    std::uint8_t slot = uimsg::kNoBarPlace;
 };
 
 /// (Client level 5) A thing's draw scale the server told (ui_proto.hpp's kDrawScale).
@@ -462,6 +506,24 @@ public:
     /// (API 2) The sounds the UI asked for since the last call.
     std::vector<UiSound> takeSounds();
 
+    /// (API 7) The program's answer to a hotkey asked for (or asked again: rebindHotkeys): the key
+    /// and pad button it gets, or why not. Unset: what it asks for, given.
+    void setHotkeyBinder(std::function<UiHotkeyBinding(const UiHotkey&)> binder);
+    /// (API 7) The running UI's hotkeys, in the order asked (none with no UI of API 7 running).
+    const std::vector<UiHotkey>& hotkeys() const noexcept;
+    /// (API 7) Each hotkey given again by the binder (the player changed a key).
+    void rebindHotkeys();
+    /// (API 7) Hotkey `id`'s key or button went down (or up): told to ui.hotkey; false: no such
+    /// hotkey, or no hook.
+    bool hotkey(std::string_view id, bool down);
+    /// The mode's id as the server sent it (its UI's; "": none yet).
+    const std::string& modeId() const noexcept;
+    /// (Client level 17) The script mode's client-side effects (kFxEmitter...: nox.particles,
+    /// nox.light), stepped in frame() whatever the UI (followed things by setObjectAt's lookup, else
+    /// the client's world); a map's load on the client clears none (the server does).
+    const FxSim& fx() const noexcept;
+    FxSim& fx() noexcept;
+
     /// (API 3) A drag of `button`, pressed in window `id`, at (x, y) in its units: whether the UI
     /// took it (no ui.drag: false).
     bool drag(std::string_view windowId, UiDrag phase, float x, float y, int button);
@@ -526,12 +588,34 @@ public:
     /// past its frames is let go in frame(), a new one for the same thing replaces it, 0 frames
     /// stops it.
     std::vector<UiAnim> anims() const;
-    /// (Client level 8) Our mod abilities (the server's last kAbilityBar), by slot, each cooldown
-    /// counted down at 30 frames a second from the last frame()'s time since the bar came.
+    /// (Client level 8) Our mod abilities on the strip (the server's last kAbilityBar; from a server
+    /// of client level 18, the slots 0-3 of its kAbilitySet's), by slot, each cooldown counted down
+    /// at 30 frames a second from the last frame()'s time since its slot came.
     std::vector<UiAbility> abilities() const;
+    /// (Client level 18) Every mod ability of ours (the strip's and the rest, up to
+    /// uimsg::kMaxGranted), by slot, as the server sent them (their `left` as sent: abilityLeft
+    /// counts it down). Valid till the next receive(); made again only when they change
+    /// (abilitiesVersion).
+    std::span<const uimsg::AbilitySlot> modAbilities() const;
+    /// The cooldown frames left now of our ability in `slot` (0: ready, or none there).
+    std::uint16_t abilityLeft(std::uint8_t slot) const;
+    /// A number that changes whenever our mod abilities do (a slot set or gone).
+    std::uint32_t abilitiesVersion() const noexcept;
+    /// (Client level 18) Where the server asked our new mod abilities put on the bars since the
+    /// last take, in order (at most uimsg::kMaxGranted wait).
+    std::vector<UiBarPlace> takeBarPlaces();
+    /// (Client level 18) Whether the server said our character is the mod's own (kModCharacter:
+    /// nox.modCharacter), so the mod abilities' places on the bars are kept between games.
+    bool modCharacter() const noexcept;
+    /// (Client level 18) The id of the mode whose abilities they are (kModCharacter's; "": not told
+    /// yet, or a server below 18): what their kept places are kept by.
+    std::string_view abilitiesMod() const noexcept;
     /// (Client level 8) A use of the ability in `slot` sent to the server (kUseAbility): a press,
     /// or a held one's release, at the cursor's world point (x, y).
     void useAbility(std::uint8_t slot, bool release, std::uint16_t x, std::uint16_t y);
+    /// A use of our ability `id` (the book's or the quickbar's): kUseAbilityId to a server of
+    /// client level 18, else kUseAbility by its strip slot. False: we have no ability of that id.
+    bool useAbilityId(std::string_view id, bool release, std::uint16_t x, std::uint16_t y);
     /// (API 3) This frame's tooltip (empty: none).
     const std::vector<UiTooltipLine>& tooltip() const noexcept;
     /// (API 3) The labels, in the order set.

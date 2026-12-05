@@ -5,6 +5,11 @@
 # native speaker hasn't checked yet (drop it once checked). Keep every {placeholder}, %d and
 # ## id as the English has them. \n is a new line, \s a space at either end.
 
+#@ 7c1d6078 mt: Cooldown {s} s
+book.mod_cooldown = Перезарядка {s} с
+#@ 54c3dd81 mt: Mod Abilities
+book.mod_tab = Умения мода
+
 #@ 590d8dc4 mt: More than one mod has a map named {map} ({mods}). Name the one to load, for example: load {mod}/{map}
 console.load.ambiguous = Карта {map} есть в нескольких модах ({mods}). Укажите, какую загрузить, например: load {mod}/{map}
 #@ 13d1f9bf mt: {map} belongs to {mod}, which uses its own game data. Host {mod} to play it.
@@ -1130,6 +1135,58 @@ content.mod.test_launch = Тестовый запуск
 content.mod.try_it = Испытать
 #@ c7f73e3a mt: mode.json (NoX Core won't list it as it is)
 content.mod.unlisted = mode.json (NoX Core не покажет его в таком виде)
+#@ b37b0335 mt: data\\video.idx can't be read: {error}
+content.modbag.bag_bad = Не удаётся прочитать data\\video.idx: {error}
+#@ ef33e021 mt: data\\video.bag holds {n} pictures (thing.patch names them mod:<name>).
+content.modbag.bag_has = В data\\video.bag {n} изображений (в thing.patch они называются mod:<name>).
+#@ 39bb0f7d mt: No data\\video.bag yet: build one from a folder of PNGs.
+content.modbag.bag_none = data\\video.bag пока нет: соберите его из папки PNG.
+#@ f3b98683 mt: Build into data\\
+content.modbag.build = Собрать в data\\
+#@ da73ca74 mt: Not built: {error}
+content.modbag.build_failed = Не собрано: {error}
+#@ 83b0c04d mt: Makes the mod's data\\video.bag and video.idx from these pictures, as they are here\n(changed offsets too, saved or not). NoX Core players of client level 18 and above see them.
+content.modbag.build_tip = Создаёт data\\video.bag и video.idx мода из этих изображений в их нынешнем виде\n(с изменёнными смещениями, сохранёнными или нет). Их видят игроки NoX Core с уровнем клиента 18 и выше.
+#@ 0050f5a7 mt: Built data\\video.bag and video.idx: {n} pictures in {segments} segments.
+content.modbag.built = Собраны data\\video.bag и video.idx: {n} изображений в {segments} сегментах.
+#@ 7ff76578 mt: Centre on the cross
+content.modbag.centre = По центру креста
+#@ 17e88616 mt: Name (mod:<name>)
+content.modbag.col_name = Имя (mod:<name>)
+#@ a6478e7c mt: Size
+content.modbag.col_size = Размер
+#@ d155d06d mt: Type
+content.modbag.col_type = Тип
+#@ 0338ab52 mt: Offset X
+content.modbag.col_x = Смещение X
+#@ 0438ace5 mt: Offset Y
+content.modbag.col_y = Смещение Y
+#@ fe3b4c70 mt: The cross is where the thing stands: the offsets move the picture from it, in the game's pixels.
+content.modbag.cross_help = Крест отмечает место, где стоит объект: смещения сдвигают изображение от него, в пикселях игры.
+#@ 6253680e mt: PNG folder:
+content.modbag.folder = Папка PNG:
+#@ 9e2c54e2 mt: (none picked)
+content.modbag.no_folder = (не выбрана)
+#@ e4d6ea32 mt: No PNG in this folder.
+content.modbag.no_png = В этой папке нет PNG.
+#@ 0338ab52 mt: Offset X
+content.modbag.offset_x = Смещение X
+#@ 0438ace5 mt: Offset Y
+content.modbag.offset_y = Смещение Y
+#@ 26404842 mt: Pick folder...
+content.modbag.pick = Выбрать папку...
+#@ 2f0dcc5d mt: Read again
+content.modbag.reload = Прочитать заново
+#@ 26ee351b mt: Save offsets ({n})
+content.modbag.save = Сохранить смещения ({n})
+#@ c65e82c7 mt: Writes each changed picture's type and offsets into the .json beside its PNG\n(read again whenever the folder is built).
+content.modbag.save_tip = Записывает тип и смещения каждого изменённого изображения в .json рядом с его PNG\n(они читаются заново при каждой сборке папки).
+#@ 30f8bd24 mt: Pictures (data\\video.bag)
+content.modbag.title = Изображения (data\\video.bag)
+#@ d155d06d mt: Type
+content.modbag.type = Тип
+#@ 62399752 mt: Zoom
+content.modbag.zoom = Масштаб
 #@ 2505ca3c mt: Maps' floor tiles name the floor by this number.
 content.note.floor_index = Плитки пола на картах указывают пол этим номером.
 #@ 8e9fa5f7 mt: SOLO lines are for the solo game, ARENA lines for network games, unprefixed lines for both.
@@ -1951,6 +2008,10 @@ controller.action.toggle_quit_menu = Меню выхода
 controller.action.toggle_rank = Таблица рейтинга
 #@ 7ae4abf3 mt: Toggle Server Menu
 controller.action.toggle_server_menu = Меню сервера
+#@ d45f0d9a mt: {action} (Warrior: {warrior})
+controller.action.warrior_also = {action} (Воин: {warrior})
+#@ 8557f8d5 mt: Warrior: {action}
+controller.action.warrior_does = Воин: {action}
 #@ 58de2772 mt: Normal
 controller.aim.normal = Обычная
 #@ 0dc6b4aa mt: Off
@@ -3898,8 +3959,8 @@ editor.mod.form.stock_clients = Оригинальные клиенты
 editor.mod.form.stock_clients_help = Могут ли входить игроки GAME.EXE (выкл.: только игроки NoX Core; оригинальным объясняют причину и не пускают).
 #@ 130929bb mt: UI API
 editor.mod.form.ui_api = UI API
-#@ 49c08710 mt: 1: boxes, outlines, text, clicks. 2: images, sounds, keys and more. 3: lines, tooltips, labels over things, HUD strips, drags and the wheel. 4: the game's spell icons, hit areas, a tick, kept labels. 5: the game's top-left icons kept out of a box. 6: the game's own pictures and window look, clipping, the whole view, covering the HUD (each sent only to clients that run it; the rest get text).
-editor.mod.form.ui_api_help = 1: рамки, контуры, текст, щелчки. 2: изображения, звуки, клавиши и другое. 3: линии, подсказки, подписи над объектами, полосы HUD, перетаскивание и колесо. 4: значки заклинаний игры, области попадания, такт, сохраняемые подписи. 5: значки игры в левом верхнем углу вне рамки. 6: собственные картинки и вид окон игры, обрезка, весь вид, перекрытие HUD (каждый уровень отправляется только клиентам, которые его поддерживают; остальные получают текст).
+#@ db50380f mt: 1: boxes, outlines, text, clicks. 2: images, sounds, keys and more. 3: lines, tooltips, labels over things, HUD strips, drags and the wheel. 4: the game's spell icons, hit areas, a tick, kept labels. 5: the game's top-left icons kept out of a box. 6: the game's own pictures and window look, clipping, the whole view, covering the HUD. 7: global hotkeys (each sent only to clients that run it; the rest get text).
+editor.mod.form.ui_api_help = 1: рамки, контуры, текст, щелчки. 2: изображения, звуки, клавиши и другое. 3: линии, подсказки, подписи над объектами, полосы HUD, перетаскивание и колесо. 4: значки заклинаний игры, области попадания, такт, сохраняемые подписи. 5: значки игры в левом верхнем углу вне рамки. 6: собственные картинки и вид окон игры, обрезка, весь вид, перекрытие HUD. 7: глобальные горячие клавиши (каждый уровень отправляется только клиентам, которые его поддерживают; остальные получают текст).
 #@ b85326ae mt: UI script
 editor.mod.form.ui_script = UI-скрипт
 #@ e6b11334 mt: The UI sent to NoX Core players (empty: none; everyone gets the views as text).
@@ -4002,6 +4063,12 @@ editor.mod.problems.error = Ошибка
 editor.mod.problems.heading = Мод {name}
 #@ af033a5b mt: mapPrefix "{prefix}": {why}
 editor.mod.problems.map_prefix = mapPrefix "{prefix}": {why}
+#@ a76df603 mt: Play Mod: {file} {line}
+editor.mod.problems.play_at = Запуск мода: {file} {line}
+#@ a53a3f02 mt: Play Mod: server
+editor.mod.problems.play_server = Запуск мода: сервер
+#@ 5249f00b mt: Play Mod: UI
+editor.mod.problems.play_ui = Запуск мода: интерфейс
 #@ 448c5c7c mt: Problem
 editor.mod.problems.problem = Проблема
 #@ 37c4fc8f mt: Warning
@@ -4064,6 +4131,8 @@ editor.mod.reloading = перезагрузка запущенного режи�
 editor.mod.status.cant_read = Не удается прочитать {path} (больше 1 МБ или не файл)
 #@ 4ff5f76f mt: Changed in the session meanwhile: {files}: your edits are kept (saving them replaces theirs)
 editor.mod.status.changed_by = Тем временем изменено в сеансе: {files}: ваши правки сохранены (их сохранение заменит чужие)
+#@ 44c67c90 mt: The mod's game data can't be read: {why}
+editor.mod.status.data_failed = Игровые данные мода не читаются: {why}
 #@ 37b9ba4d mt: Exported {name} ({n} entries) to {path}: unzip it into a mods\\ folder beside noxcore.exe
 editor.mod.status.exported = {name} экспортирован (записей: {n}) в {path}: распакуйте его в папку mods\\ рядом с noxcore.exe
 #@ f35ab0f6 mt: Play-test isn't available here
@@ -8419,6 +8488,20 @@ editor.window.waypoints = Путевые точки
 
 #@ 2329c92c mt: Team
 game.chat.team = Команде
+#@ deecc13f mt: GRAB
+game.cursor.grab = ВЗЯТЬ
+#@ 261f521d mt: IDENTIFY
+game.cursor.identify = ОПОЗНАТЬ
+#@ 26474c05 mt: PICKUP
+game.cursor.pickup = ПОДОБРАТЬ
+#@ b2c4c374 mt: REPAIR
+game.cursor.repair = ПОЧИНИТЬ
+#@ 698302db mt: SHOPKEEPER
+game.cursor.shopkeeper = ТОРГОВЕЦ
+#@ d9adb08f mt: TALK
+game.cursor.talk = ГОВОРИТЬ
+#@ 9a6bdc14 mt: USE
+game.cursor.use = ИСПОЛЬЗОВАТЬ
 #@ 7007f0e1 mt: another game is hosted here
 game.data.hosting_other = здесь уже запущена другая игра
 #@ 67d33758 mt: Asked the host for edit rights.
@@ -8513,6 +8596,8 @@ game.pad.prompt.trade = Торговать
 game.pad.prompt.use = Использовать
 #@ 67a1e1af mt: Vote Map
 game.quit_menu.vote_map = Голосование за карту
+#@ 71711f8e mt: The game could not be saved.
+game.save.failed = Не удалось сохранить игру.
 #@ 1c3df593 mt: screenshot: couldn't write {path}
 game.screenshot.failed = снимок экрана: не удалось записать {path}
 #@ 0941a2e6 mt: screenshot: {path}
@@ -8522,6 +8607,11 @@ game.screenshot.saved = снимок экрана: {path}
 hud.quickbar.spell_set = Набор заклинаний {n}
 #@ f7fa068e mt: Trap Set {n}
 hud.quickbar.trap_set = Набор ловушек {n}
+
+#@ 14bd48c5 mt: NoX Core
+input.noxcore_section = NoX Core
+#@ a51f15d7 mt: Keep This Game's Replay
+input.replay_keep = Сохранить повтор этой игры
 
 #@ a15e8ea1 mt: Controller
 input_mode.controller = Контроллер
@@ -8763,6 +8853,56 @@ menus.modes.settings_heading = Настройки {name}
 menus.modes.start = Начать
 #@ b3a43630 mt: Yes
 menus.modes.yes = Да
+#@ d29d8613 mt: Replays
+menus.replays.button = Повторы
+#@ 2bd11a65 mt: Delete this replay? It can't be brought back.
+menus.replays.confirm_delete = Удалить этот повтор? Вернуть его будет нельзя.
+#@ 5797ea6a mt: Delete
+menus.replays.delete = Удалить
+#@ 555cbe68 mt: Keep
+menus.replays.keep = Хранить
+#@ 4f40de79 mt: Kept
+menus.replays.kept_mark = Хранится
+#@ 519354e1 mt: +{n} map | +{n} maps
+menus.replays.more_maps[one] = +{n} карта
+menus.replays.more_maps[few] = +{n} карты
+menus.replays.more_maps[many] = +{n} карт
+#@ f5a34173 mt: Recorded with a newer NoX Core
+menus.replays.newer = Записан более новой версией NoX Core
+#@ 407de373 mt: No replays yet: turn on Record Games in Options (More).
+menus.replays.none = Повторов пока нет: включите «Запись игр» в Настройках (Ещё).
+#@ 7d3ff7b9 mt: {n} player | {n} players
+menus.replays.players[one] = {n} игрок
+menus.replays.players[few] = {n} игрока
+menus.replays.players[many] = {n} игроков
+#@ 073361d5 mt: Recorded with: {build}
+menus.replays.recorded_with = Записано в: {build}
+#@ d591df99 mt: a source build
+menus.replays.source_build = сборка из исходников
+#@ d29d8613 mt: Replays
+menus.replays.title = Повторы
+#@ e646a226 mt: Don't Keep
+menus.replays.unkeep = Не хранить
+#@ aefd7d7e mt: Not a replay this version can read
+menus.replays.unreadable = Эта версия не может прочитать этот повтор
+#@ ec266ec8 mt: Watch
+menus.replays.watch = Смотреть
+#@ 8d575a75 mt: Restore backup...
+menus.restore.button = Восстановить копию...
+#@ cb7d6384 mt: Put this copy in place of the save? The save as it is now is kept as a copy first.
+menus.restore.confirm = Заменить сохранение этой копией? Текущее сохранение сначала будет сохранено как копия.
+#@ 47842bae mt: Deleted characters
+menus.restore.deleted = Удалённые персонажи
+#@ 07d0d1f8 mt: The copy couldn't be restored. The save is as it was.
+menus.restore.failed = Не удалось восстановить копию. Сохранение осталось прежним.
+#@ d4984671 mt: Restore Backup
+menus.restore.label = Восстановление копии
+#@ 4bde9915 mt: level {level}
+menus.restore.level = уровень {level}
+#@ 0ff87f71 mt: Restore
+menus.restore.restore = Восстановить
+#@ 493204fe mt: Saved game {slot}
+menus.restore.slot = Сохранение {slot}
 #@ 034ee216 mt: Check that your save folder is writable and has free space. See the log for details.
 menus.save_failed.body = Проверьте, что папка сохранений доступна для записи и на диске есть место. Подробности в журнале.
 #@ 0685388d mt: Save failed
@@ -8811,6 +8951,25 @@ menus.servers.select_saved = Выберите сохраненный адрес
 menus.servers.write_failed = Не удалось изменить servers.txt. Проверьте, что он доступен для записи, и попробуйте снова.
 #@ 3f618f8b mt: Campaign: {campaign}
 menus.solo.campaign_line = Кампания: {campaign}
+
+#@ 6b3a255a mt: {button} is no button
+mode_ui.hotkey_no_button = {button} — это не кнопка
+#@ 35e6dc18 mt: {key} is no key
+mode_ui.hotkey_no_key = {key} — это не клавиша
+#@ 896a6f76 mt: the hotkey "{title}"
+mode_ui.hotkey_other = горячая клавиша «{title}»
+#@ 44a4e47c mt: {mod}: the hotkey "{title}" isn't bound: {why}. Give it a key in Options, Input Config.
+mode_ui.hotkey_refused = {mod}: горячая клавиша «{title}» не назначена: {why}. Назначьте ей клавишу в «Параметры» → «Настройка управления».
+#@ 0b75b453 mt: {key} is already {user}'s
+mode_ui.hotkey_taken = {key} уже занята: {user}
+#@ 9b7d357e mt: the game
+mode_ui.hotkey_user_game = игра
+#@ 53648aea mt: a chat macro
+mode_ui.hotkey_user_macro = макрос чата
+#@ 69710245 mt: the modifier
+mode_ui.hotkey_user_modifier = модификатор
+#@ d8bc1240 mt: the ability strip
+mode_ui.hotkey_user_strip = панель умений
 
 #@ a1cf2fd3 mt: Campaign
 modes.coop.campaign = Кампания
@@ -9029,6 +9188,8 @@ options.display.fullscreen = Полный экран
 options.display.fullscreen_windowed = Окно на весь экран
 #@ c0dc9b44 mt: Windowed
 options.display.windowed = В окне
+#@ 8a0a9d91 mt: HUD x{size}
+options.interface_size = HUD x{size}
 #@ 5a05d9b5 mt: Display
 options.label.display = Экран
 #@ c6f1b7e9 mt: Smoothing
@@ -9049,6 +9210,8 @@ options.smoothing.network = Плавная сеть
 options.smoothing.off = Выкл.
 #@ b6e9217c mt: Bloom
 options.switch.bloom = Свечение
+#@ f13e21a2 mt: Colour-Blind Colours
+options.switch.colour_blind = Цвета для дальтоников
 #@ 26c823b8 mt: Exact Original Maths
 options.switch.exact_maths = Точные расчеты оригинала
 #@ 2ca724a0 mt: Frame Rate
@@ -9065,16 +9228,26 @@ options.switch.mouse_accel = Ускорение мыши Win
 options.switch.original_fonts = Шрифты как в оригинале
 #@ 32e553bf mt: Pixel Light
 options.switch.pixel_light = Попиксельный свет
+#@ 9beee0c7 mt: Record Games
+options.switch.record_games = Запись игр
 #@ 640ca085 mt: Smooth Spell FX
 options.switch.smooth_fx = Плавные эффекты заклинаний
+#@ 44d6b09e mt: Subtitles
+options.switch.subtitles = Субтитры
+#@ 0cbb10a6 mt: Check for Updates
+options.switch.update_check = Проверка обновлений
 #@ 2c8815e6 mt: VSync
 options.switch.vsync = VSync
 #@ 5561fd0b mt: General
 options.tab.general = Общие
 #@ 4f34d900 mt: More
 options.tab.more = Прочее
+#@ 0f21bc19 mt: Text x{size}
+options.text_size = Текст x{size}
 #@ 12b8f0f1 mt: A soft glow round bright effects and lights.\n+ Spells and fire look brighter.\n- A little more work for the graphics card.
 options.tip.bloom = Мягкое свечение вокруг ярких эффектов и источников света.\n+ Заклинания и огонь выглядят ярче.\n- Чуть больше работы для видеокарты.
+#@ d21cc774 mt: Team colours (names, the map's markers, flags and the\ndots over a team's creatures) and the map's friend and\nenemy dots in colours told apart with red-green and\nblue-yellow colour blindness.\nOnly on your screen: other players see their own colours.
+options.tip.colour_blind = Цвета команд (имена, метки на карте, флаги и точки\nнад существами команды) и точки союзников и врагов\nна карте в цветах, различимых при красно-зелёной\nи сине-жёлтой цветовой слепоте.\nТолько на вашем экране: другие игроки видят свои цвета.
 #@ ae512a6f mt: How the game is shown: in a window, filling the screen\nas a borderless window, or fullscreen.
 options.tip.display = Как показывается игра: в окне, на весь экран\nкак окно без рамки или в полноэкранном режиме.
 #@ beb47cbe mt: Fullscreen: the screen is the game's alone, at your\ndesktop's resolution and refresh rate.\n+ The least latency.\n- Alt+Tab switches the screen's mode.
@@ -9091,6 +9264,8 @@ options.tip.frame_rate = Частота и время кадра в правом
 options.tip.hd_images = Изображения из HD-пакета (video_hd.nxp), где они есть.\n- Недоступно без пакета.
 #@ 1a1bdd28 mt: Spells drawn anew in place of the original's sprites:\nthe poison cloud as soft billowing clouds and Force Field\nas a glass barrier, smooth at your screen's resolution.\nWater as a moving surface over the original's murk, with\nripples where things wade and splashes where they land.\n+ Detailed spell effects and water at any zoom.\n- Off: the original's sprites and water.\nSparks, rays and glows are Smooth Spell FX (on the General page).
 options.tip.hd_spell_fx = Заклинания, нарисованные заново вместо спрайтов оригинала:\nядовитое облако — мягкими клубящимися облаками, а Силовое поле —\nстеклянным барьером, гладко в разрешении вашего экрана.\nВода — живой поверхностью над мутью оригинала, с\nрябью там, где по ней идут, и брызгами там, где что-то падает.\n+ Детальные эффекты заклинаний и вода при любом масштабе.\n- Выкл.: спрайты и вода оригинала.\nИскры, лучи и свечение — это «Плавные эффекты заклинаний» (на вкладке «Общие»).
+#@ 50dcd464 mt: The game's HUD and windows larger (the bars, the inventory,\nthe book, shops and dialogs), as far as the original's\nsmallest screen still fits your window, so nothing is cut off.\nThe menus fill the window already.
+options.tip.interface_size = HUD и окна игры крупнее (полосы, инвентарь,\nкнига, магазины и диалоги), пока самый маленький экран\nоригинала помещается в ваше окно, так что ничего не обрезается.\nМеню и так заполняют окно.
 #@ 35ed71be mt: Who killed whom and with what, centred at the top of the\nscreen for a few seconds, as the original shows it.\nOff: in the console only.
 options.tip.kill_feed = Кто кого убил и чем — по центру вверху\nэкрана на несколько секунд, как в оригинале.\nВыкл.: только в консоли.
 #@ 8a4df3f1 mt: Windows' pointer speed and acceleration (Enhance Pointer\nPrecision) on the mouse's raw movement.\nOff: the raw movement alone, one count a game pixel,\nas the original read it (at Mouse x1.00).
@@ -9101,6 +9276,8 @@ options.tip.mouse_speed = Скорость курсора: от x0.25 до x3. �
 options.tip.original_fonts = Текст игры шрифтами в стиле Nox: буквы оригинала,\nгладкие с «HD-изображениями».\nВыкл.: Caudex, книжный шрифт, с Noto Sans для недостающих символов.
 #@ 46422cf8 mt: Lights shade every pixel, smoothly.\n+ Smooth lighting with no blocky edges.\n- Off: the original's coarser light grid.
 options.tip.pixel_light = Свет затеняет каждый пиксель, плавно.\n+ Плавное освещение без ступенчатых краев.\n- Выкл.: более грубая сетка освещения оригинала.
+#@ 8dd66cb3 mt: Records every game you play (solo, hosted or joined) as a\nreplay, to watch again from the main menu's Replays.\nThe last 20 are kept in the replays folder; mark one Keep\nthere (or press F8 in the game) to keep it for good.\nA replay shows what the game sent you: chat included.
+options.tip.record_games = Записывает каждую вашу игру (одиночную, свою или чужую)\nкак повтор, чтобы посмотреть её снова через «Повторы»\nв главном меню. В папке replays хранятся последние 20;\nотметьте повтор «Хранить» (или нажмите F8 в игре),\nчтобы сохранить его навсегда.\nПовтор показывает то, что вам прислала игра, включая чат.
 #@ a39596a7 mt: Sparks, rays, glows, lines and dots drawn smooth at\nyour screen's resolution, and a smoke blast as soft dust.\n+ Cleaner sparks, rays and glows.\n- Off: the original's pixel shapes.\nThe poison cloud and Force Field are HD FX\n(on the More page).
 options.tip.smooth_fx = Искры, лучи, свечение, линии и точки рисуются гладко\nв разрешении вашего экрана, а взрыв дыма — мягкой пылью.\n+ Более чистые искры, лучи и свечение.\n- Выкл.: пиксельные формы оригинала.\nЯдовитое облако и Силовое поле — это «HD-эффекты»\n(на вкладке «Прочее»).
 #@ fa78311a mt: How movement between the server's 30 updates a second is drawn.\nOff: in the server's 30 steps a second, at your frame rate.\nSmooth Movement: each step spread over the frames between updates.\nSmooth Network: everything drawn between updates (adds latency).\nMatch Server: follow server updates; normally 60 FPS in solo play.
@@ -9113,10 +9290,16 @@ options.tip.smoothing_movement = Плавное движение: когда с�
 options.tip.smoothing_network = Плавная сеть: все, что вы видите, рисуется плавно\nмежду обновлениями сервера.\n+ Самая плавная картинка: лучше всего для ролевой игры, записи видео\n  и серверов для развлечения.\n- Все показывается примерно на 50 мс позже (подстраивается под ваше\n  соединение), сверх вашего пинга: берите упреждение по движущимся целям.
 #@ cd90c923 mt: Off: everything is drawn where the server last said,\nin its 30 steps a second, with no added delay.\n- Above 30 FPS the steps can look uneven.
 options.tip.smoothing_off = Выкл.: все рисуется там, где сервер указал в последний раз,\n30 его шагами в секунду, без добавочной задержки.\n- Выше 30 FPS шаги могут выглядеть неровно.
+#@ fc161da6 mt: A story's spoken lines written at the bottom of the screen\nwhile they're said, when no dialog or chat bubble shows\nthem already. In your language.
+options.tip.subtitles = Озвученные реплики сюжета внизу экрана, пока они\nзвучат, если их уже не показывает диалог или облачко\nчата. На вашем языке.
 #@ 6c5b4e7e mt: The everyday settings.
 options.tip.tab_general = Повседневные настройки.
-#@ 8562dc65 mt: Settings seldom changed: the line of sight's soft edge,\nFade Objects, the HUD, the frame-rate counter, HD FX,\nthe original's exact maths for games you host, the\nweather effects and the original style fonts.
-options.tip.tab_more = Редко меняемые настройки: мягкий край линии обзора,\nFade Objects, HUD, счетчик частоты кадров, HD-эффекты,\nточные расчеты оригинала для игр, которые вы создаете,\nпогодные эффекты и шрифты как в оригинале.
+#@ d0c5600f mt: Settings seldom changed: the line of sight's soft edge,\nFade Objects, the HUD, the frame-rate counter, HD FX,\nthe original's exact maths for games you host, the\nweather effects, the original style fonts, and the\naccessibility options: colour-blind colours, subtitles\nand the interface and text sizes.
+options.tip.tab_more = Редко меняемые настройки: мягкий край линии обзора,\nFade Objects, HUD, счетчик частоты кадров, HD-эффекты,\nточные расчеты оригинала для игр, которые вы создаете,\nпогодные эффекты, шрифты как в оригинале и\nспециальные возможности: цвета для дальтоников, субтитры\nи размеры интерфейса и текста.
+#@ eadf2894 mt: The text over the world larger: names and chat bubbles, the\nmessages in the middle, the kill feed, the console,\ntooltips and subtitles. The windows' own text grows\nwith Interface Size.
+options.tip.text_size = Текст поверх мира крупнее: имена и облачка чата,\nсообщения посередине, лента убийств, консоль,\nподсказки и субтитры. Текст самих окон растёт\nвместе с размером интерфейса.
+#@ 5177e851 mt: At start, asks the NoX Core site whether a newer release\n(or newer HD images) is out, and offers to update.\nNothing is downloaded unless you say so.\n- Greyed in a build without the release's updateloc.txt.
+options.tip.update_check = При запуске спрашивает сайт NoX Core, вышла ли новая версия\n(или новые HD-изображения), и предлагает обновиться.\nНичего не скачивается без вашего согласия.\n- Недоступно в сборке без файла updateloc.txt из релиза.
 #@ 5806ae43 mt: Frames wait for the screen's refresh.\n+ No tearing.\n- Up to a refresh's more latency.\nOff: as many frames as the computer can draw.
 options.tip.vsync = Кадры ждут обновления экрана.\n+ Без разрывов изображения.\n- Задержка больше, до одного обновления экрана.\nВыкл.: столько кадров, сколько может нарисовать компьютер.
 #@ b33f1db0 mt: Rain, snow, storms and wind that a mod's game turns on,\ndrawn over the world (they never change the game).\n- Greyed without the GPU renderer.
@@ -9191,6 +9374,45 @@ osk.quick.title = Быстрый чат
 #@ 8151f533 mt: Wait!
 osk.quick.wait = Подожди!
 
+#@ 95e4ca85 mt: Chat hidden
+replay.chat_hidden = Чат скрыт
+#@ 73f5a502 mt: Chat shown
+replay.chat_shown = Чат показан
+#@ 1d51cfdd mt: Camera on the player
+replay.follow_camera = Камера на игроке
+#@ 1128d00d mt: Following {name}
+replay.following = Камера следует за {name}
+#@ 2b3243a5 mt: Free camera: W A S D or the right button to move
+replay.free_camera = Свободная камера: W A S D или правая кнопка мыши
+#@ a39926ca mt: Free camera
+replay.free_camera_short = Свободная камера
+#@ 60de9c11 mt: This game's replay will be kept.
+replay.kept = Повтор этой игры будет сохранён.
+#@ f3053391 mt: Space pause - Left / Right 5 s (Shift 30 s) - [ ] speed - C chat - H HUD - B bar - F free camera - Tab player - Esc leave
+replay.keys = Пробел пауза - Влево / Вправо 5 с (Shift 30 с) - [ ] скорость - C чат - H интерфейс - B полоса - F свободная камера - Tab игрок - Esc выход
+#@ 555774a6 mt: (no sound)
+replay.muted = (без звука)
+#@ 0ddcba7f mt: This game isn't being recorded (Options, More: Record Games).
+replay.not_recording = Эта игра не записывается (Настройки, Ещё: Запись игр).
+#@ de281feb mt: Paused
+replay.paused = Пауза
+#@ df450ad5 mt: Playing
+replay.playing = Воспроизведение
+#@ 6bfca051 mt: This replay is empty.
+replay.refused.empty = Этот повтор пуст.
+#@ e7b04375 mt: This replay needs the map {map} (CRC {crc}), which isn't installed.
+replay.refused.map = Для этого повтора нужна карта {map} (CRC {crc}), которая не установлена.
+#@ fd646579 mt: This replay was recorded with a newer NoX Core. Update NoX Core to watch it.
+replay.refused.newer = Этот повтор записан более новой версией NoX Core. Обновите NoX Core, чтобы его посмотреть.
+#@ 1032010f mt: This replay was recorded with content packs that add other object types than yours. Install the same packs in the mods folder to watch it.
+replay.refused.types = Этот повтор записан с наборами контента, которые добавляют другие типы объектов, чем ваши. Установите те же наборы в папку mods, чтобы его посмотреть.
+#@ 939e4ab6 mt: This file isn't a replay this version can read.
+replay.refused.unreadable = Этот файл не является повтором, который может прочитать эта версия.
+#@ ea2f45b3 mt: Speed {speed}
+replay.speed = Скорость {speed}
+#@ b41f9edc mt: Replay: {player} on {map}
+replay.title = Повтор: {player} на {map}
+
 #@ db79a3a6 mt: {map} uses memory tricks of the original game that NoX Core does not run. Look for a NoX Core version of it.
 script.memory_tricks = {map} использует трюки с памятью оригинальной игры, которые NoX Core не выполняет. Поищите версию этой карты для NoX Core.
 
@@ -9262,6 +9484,8 @@ server.general.update_rate_tip = Как часто игроки NoX Core пол�
 server.hosting.forward_port = Игроки вне вашей сети, возможно, не смогут подключиться: пробросьте UDP-порт {port} на роутере на этот компьютер (UPnP: {detail}).
 #@ e86ff947 mt: Port {asked} is in use on this computer (another game or server): this game is on port {port}.
 server.hosting.port_moved = Порт {asked} занят на этом компьютере (другой игрой или сервером): эта игра на порту {port}.
+#@ c6bd4fb9 mt: This game uses a NoX Core game mode. Get NoX Core at noxhub.net
+server.stock_refusal = В этой игре режим NoX Core. Скачайте NoX Core на noxhub.net
 #@ 42515a52 mt: the router is behind another NAT (its address {address})
 server.upnp.double_nat = роутер находится за другим NAT (его адрес {address})
 #@ 3d88ef92 mt: no UPnP router found
@@ -9270,3 +9494,42 @@ server.upnp.no_router = роутер UPnP не найден
 server.upnp.not_connected = роутер UPnP не подключен
 #@ 07809e57 mt: the router refused the mapping ({why})
 server.upnp.refused = роутер отказал в пробросе ({why})
+
+#@ 6964bb19 mt: Download
+update.download = Скачать
+#@ 26c4018b mt: Downloading {name}:\n{done} of {total} MB ({percent}%)
+update.downloading = Загрузка {name}:\n{done} из {total} МБ ({percent}%)
+#@ f74dfcd4 mt: The update didn't go through: {why}\n\nNoX Core is as it was.
+update.failed = Обновление не удалось: {why}\n\nNoX Core остался прежним.
+#@ 15f7eb79 mt: New HD images are available: {new} ({size} MB).\n\nDownload them now? They're used from the next start.
+update.hd = Доступны новые HD-изображения: {new} ({size} МБ).\n\nСкачать их сейчас? Они будут использоваться со следующего запуска.
+#@ 3dd339c5 mt: The HD images didn't download: {why}\n\nThe ones you have are kept.
+update.hd_failed = HD-изображения не скачались: {why}\n\nТекущие сохранены.
+#@ 40acab97 mt: The new HD images are ready. They're used from the next start.\n\nStart again now?
+update.hd_ready = Новые HD-изображения готовы. Они будут использоваться со следующего запуска.\n\nПерезапустить сейчас?
+#@ 26190f9a mt: Putting the new files in place...
+update.installing = Установка новых файлов...
+#@ f7f62b49 mt: Later
+update.later = Позже
+#@ 0625a0d3 mt: not enough free disk space ({size} MB needed)
+update.no_space = недостаточно места на диске (нужно {size} МБ)
+#@ 4beaaf24 mt: Update Now
+update.now = Обновить
+#@ d693418c mt: A newer NoX Core is available: {new} (this one is {old}).\n\nUpdate now? It's downloaded and checked, then NoX Core starts again. Your saves, settings, HD images and your own mods are left as they are.
+update.program = Доступна новая версия NoX Core: {new} (у вас {old}).\n\nОбновить сейчас? Она будет скачана и проверена, затем NoX Core перезапустится. Ваши сохранения, настройки, HD-изображения и ваши собственные моды останутся как есть.
+#@ b68c451c mt: Restart Now
+update.restart = Перезапустить
+#@ 52b2ad1f mt: Updated. NoX Core starts again...
+update.restarting = Обновлено. NoX Core перезапускается...
+#@ c197c7e2 mt: Skip
+update.skip = Пропустить
+#@ e100f46d mt: Stopping...
+update.stopping = Остановка...
+#@ 6e230e94 mt: Update
+update.title = Обновление
+#@ c803387f mt: Update Available
+update.title_available = Доступно обновление
+#@ 71387219 mt: HD Images
+update.title_hd = HD-изображения
+#@ 4dc3ae3b mt: Unpacking {name}: {done} MB
+update.unpacking = Распаковка {name}: {done} МБ

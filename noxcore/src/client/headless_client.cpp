@@ -46,6 +46,12 @@ constexpr std::uint32_t kKeepAliveMs = 250;     // carry our ack at least this o
 // host asks: JOIN_FAIL), 20 s from the join and from each of the host's ping tests.
 constexpr std::uint32_t kLobbyTimeoutMs = 20'000;
 constexpr std::uint32_t kJoinAgainMs = 1'000; // JOIN_FAIL: the join sent again a second later
+// (noxcpp, VD-84) A weapon swap's second step (the secondary put on, the weapon in hand already off)
+// with no report from a server that's been heard meanwhile: refused without a word (a Berserker
+// Charge or War Cry under way) or its unreliable ask lost. A server quiet for kSwapQuietMs (lag)
+// starts the wait again, so a slow link only waits longer.
+constexpr std::uint32_t kSwapWaitMs = 2'500;
+constexpr std::uint32_t kSwapQuietMs = 500;
 constexpr std::uint32_t kMaxDownloadedMap = 64u << 20; // a downloaded map's size at most (finishDownload)
 
 // UTF-8 to UTF-16. Code points past 0xFFFF become '?'; continuation bytes aren't checked.
@@ -246,8 +252,157 @@ void HeadlessClient::receive(std::span<const std::uint8_t> datagram, std::uint32
     silence_.heard(nowMs); // (the client's packet handler: the time noted, the icon and lag window gone)
     conn_.receive(datagram, nowMs);
     for (const auto& payload : conn_.takeReceived()) {
+        if (payloadTap_) {
+            payloadTap_(payload); // ((noxcpp) a recorder's: replay_file.hpp)
+        }
         handlePayload(payload);
     }
+}
+
+// ------------------------------------------------------------------------------------ (noxcpp) replays
+
+// The decoder's state (saveDecodeState): every field the payloads change, nothing of the transport
+// or our own controls.
+struct HeadlessClient::DecodeState {
+    Stage stage = Stage::Idle;
+    World world;
+    net::AliasTable aliases;
+    bool unicodeLink = false;
+    std::uint32_t frame = 0;
+    std::uint16_t netCode = 0;
+    std::string mapName;
+    std::uint32_t mapCrc = 0;
+    std::optional<std::pair<int, int>> position;
+    std::uint32_t snapshots = 0, frameUpdates = 0, lateUpdates = 0;
+    double substep = 0;
+    int substepsPerFrame = 1;
+    std::map<std::uint16_t, std::string> players;
+    std::map<std::uint8_t, XferIn> xfers;
+    std::uint16_t seqNext = 0;
+    std::map<std::uint16_t, SeqPending> seqPending;
+    MapVoteState mapVote;
+    bool multiclass = false, modeOwnsBook = false;
+    std::filesystem::path mapPath;
+    NavGrid nav;
+    std::vector<MapObject> mapObjects;
+    std::uint32_t mapLoads = 0;
+    std::vector<std::pair<int, int>> breakableCells;
+    std::vector<std::pair<std::pair<int, int>, bool>> secretCells;
+    std::uint32_t navWallsVersion = 0;
+    std::uint16_t lastQuiver = 0, previousSecondary = 0, swappingOut = 0, pendingSecondary = 0;
+    SwapLate swapLate;
+    Download download;
+    GameDataIn gameData;
+    std::uint32_t gameDataHash = 0;
+    bool gameDataRefused = false;
+    EndReason endReason = EndReason::None;
+    bool closingForSave = false;
+};
+
+void HeadlessClient::startReplay(std::uint32_t nowMs)
+{
+    replay_ = true;
+    nowMs_ = nowMs;
+    stage_ = Stage::WaitingMap;
+    setWatchSilence(false);
+}
+
+void HeadlessClient::replayNoxcppMessage(std::span<const std::uint8_t> m)
+{
+    if (m.empty()) {
+        return;
+    }
+    if (const auto h = noxcppHandlers_.find(m[0]); h != noxcppHandlers_.end() && h->second) {
+        h->second(m);
+    }
+}
+
+std::shared_ptr<const HeadlessClient::DecodeState> HeadlessClient::saveDecodeState() const
+{
+    auto s = std::make_shared<DecodeState>();
+    s->stage = stage_;
+    s->world = world_;
+    s->aliases = aliases_;
+    s->unicodeLink = unicodeLink_;
+    s->frame = frame_;
+    s->netCode = netCode_;
+    s->mapName = mapName_;
+    s->mapCrc = mapCrc_;
+    s->position = position_;
+    s->snapshots = snapshots_;
+    s->frameUpdates = frameUpdates_;
+    s->lateUpdates = lateUpdates_;
+    s->substep = substep_;
+    s->substepsPerFrame = substepsPerFrame_;
+    s->players = players_;
+    s->xfers = xfers_;
+    s->seqNext = seqNext_;
+    s->seqPending = seqPending_;
+    s->mapVote = mapVote_;
+    s->multiclass = multiclass_;
+    s->modeOwnsBook = modeOwnsBook_;
+    s->mapPath = mapPath_;
+    s->nav = nav_;
+    s->mapObjects = mapObjects_;
+    s->mapLoads = mapLoads_;
+    s->breakableCells = breakableCells_;
+    s->secretCells = secretCells_;
+    s->navWallsVersion = navWallsVersion_;
+    s->lastQuiver = lastQuiver_;
+    s->previousSecondary = previousSecondary_;
+    s->swappingOut = swappingOut_;
+    s->pendingSecondary = pendingSecondary_;
+    s->swapLate = swapLate_;
+    s->download = download_;
+    s->gameData = gameData_;
+    s->gameDataHash = gameDataHash_;
+    s->gameDataRefused = gameDataRefused_;
+    s->endReason = endReason_;
+    s->closingForSave = closingForSave_;
+    return s;
+}
+
+void HeadlessClient::restoreDecodeState(const DecodeState& s)
+{
+    stage_ = s.stage;
+    world_ = s.world;
+    aliases_ = s.aliases;
+    unicodeLink_ = s.unicodeLink;
+    frame_ = s.frame;
+    netCode_ = s.netCode;
+    mapName_ = s.mapName;
+    mapCrc_ = s.mapCrc;
+    position_ = s.position;
+    snapshots_ = s.snapshots;
+    frameUpdates_ = s.frameUpdates;
+    lateUpdates_ = s.lateUpdates;
+    substep_ = s.substep;
+    substepsPerFrame_ = s.substepsPerFrame;
+    players_ = s.players;
+    xfers_ = s.xfers;
+    seqNext_ = s.seqNext;
+    seqPending_ = s.seqPending;
+    mapVote_ = s.mapVote;
+    multiclass_ = s.multiclass;
+    modeOwnsBook_ = s.modeOwnsBook;
+    mapPath_ = s.mapPath;
+    nav_ = s.nav;
+    mapObjects_ = s.mapObjects;
+    mapLoads_ = s.mapLoads;
+    breakableCells_ = s.breakableCells;
+    secretCells_ = s.secretCells;
+    navWallsVersion_ = s.navWallsVersion;
+    lastQuiver_ = s.lastQuiver;
+    previousSecondary_ = s.previousSecondary;
+    swappingOut_ = s.swappingOut;
+    pendingSecondary_ = s.pendingSecondary;
+    swapLate_ = s.swapLate;
+    download_ = s.download;
+    gameData_ = s.gameData;
+    gameDataHash_ = s.gameDataHash;
+    gameDataRefused_ = s.gameDataRefused;
+    endReason_ = s.endReason;
+    closingForSave_ = s.closingForSave;
 }
 
 void HeadlessClient::setWatchSilence(bool on)
@@ -270,6 +425,12 @@ void HeadlessClient::lagWait()
 
 void HeadlessClient::dropped(EndReason why, const char* text)
 {
+    if (replay_) {
+        // ((noxcpp) a replay: the recorded game ended for us here; its picture stays)
+        endReason_ = why;
+        event(ClientEvent::Kind::Log, text);
+        return;
+    }
     stage_ = Stage::Failed;
     endReason_ = why;
     silence_.reset();
@@ -290,6 +451,9 @@ void HeadlessClient::tick(std::uint32_t nowMs)
     if (!seqPending_.empty()) {
         std::uint32_t frame = 0;
         drainSeqImportant(frame); // (one waited on too long goes now)
+    }
+    if (replay_) {
+        return; // ((noxcpp) a replay's: nothing to send, no transport)
     }
     using CS = ClientConnection::State;
     // Joining: move on as the connection's lobby and handshake state does.
@@ -383,6 +547,9 @@ void HeadlessClient::tick(std::uint32_t nowMs)
     if (stage_ == Stage::InGame && watchSilence_ && silence_.tick(nowMs)) {
         queueReliable({static_cast<std::uint8_t>(Op::NeedTimestamp)});
         event(ClientEvent::Kind::Log, "the server has stopped answering (" + std::to_string(silence_.quietFor(nowMs) / 1000) + " s)");
+    }
+    if (stage_ == Stage::InGame && weaponSwapPending()) {
+        swapWait(nowMs);
     }
     // A game frame every kFrameMs; between frames, noxcpp's fresh input (setFreshInput).
     if (connected && stage_ != Stage::Failed && static_cast<std::int32_t>(nowMs - nextFrameAt_) >= 0) {
@@ -595,11 +762,13 @@ void HeadlessClient::use(std::uint16_t netCode)
 
 void HeadlessClient::equip(std::uint16_t netCode)
 {
+    swapLate_ = {}; // (VD-84: a new ask; a swap given up on no longer waits on its late report)
     queueUnreliable(withNetCode(Op::TryEquip, netCode));
 }
 
 void HeadlessClient::unequip(std::uint16_t netCode)
 {
+    swapLate_ = {}; // (VD-84, as equip's)
     queueUnreliable(withNetCode(Op::TryDequip, netCode));
 }
 
@@ -950,6 +1119,7 @@ bool HeadlessClient::swapWeapons()
     const auto alt = secondary ? inv.find(secondary) : inv.end();
     // A quiver as the secondary swaps quivers; anything else, the weapon in hand.
     const bool quiver = alt != inv.end() && weaponBit(alt->second.typeId) == 2;
+    swapLate_ = {};
     if (const auto inHand = equippedWeapon(quiver)) {
         swappingOut_ = *inHand;
         unequip(*inHand);
@@ -970,6 +1140,41 @@ void HeadlessClient::putAwayWeapon(std::uint16_t netCode)
         unequip(netCode);
     } else {
         swapWeapons();
+    }
+}
+
+bool HeadlessClient::swapRefused()
+{
+    // (noxcpp, owner approved 2026-11-28: VD-84) The swap's equip refused: the weapon just put away
+    // goes back on (nothing else in hand), and the swap is over. The secondary stays as it was.
+    // The game left the player empty-handed, the swap waiting for good.
+    const std::uint16_t back = std::exchange(pendingSecondary_, 0);
+    if (back != 0 && world_.self().inventory.contains(back) && !equippedWeapon(weaponBit(world_.self().inventory.at(back).typeId) == 2)) {
+        equip(back);
+        return true;
+    }
+    return false;
+}
+
+void HeadlessClient::swapWait(std::uint32_t nowMs)
+{
+    // (noxcpp, VD-84) The secondary's equip with no report: the wait starts again while the server
+    // is quiet; past it, the weapon taken off put back. The take-off's own wait is the game's (the
+    // weapon still in hand, its report taken whenever it comes: the swap then goes on).
+    if (pendingSecondary_ == 0) {
+        return;
+    }
+    if (silence_.quietFor(nowMs) >= kSwapQuietMs) {
+        swapStepAt_ = nowMs;
+        return;
+    }
+    if (nowMs - swapStepAt_ < kSwapWaitMs) {
+        return;
+    }
+    event(ClientEvent::Kind::Log, "the weapon swap's equip had no answer: the weapon put away goes back on");
+    const SwapLate late{world_.self().secondaryWeapon, pendingSecondary_};
+    if (swapRefused()) {
+        swapLate_ = late;
     }
 }
 
@@ -1005,6 +1210,7 @@ void HeadlessClient::onEquipReport(std::span<const std::uint8_t> m)
             swappingOut_ = 0;
             if (secondary != 0 && inv.contains(secondary)) {
                 pendingSecondary_ = netCode;
+                swapStepAt_ = nowMs_;
                 equip(secondary);
             } else {
                 setSecondaryWeapon(netCode);
@@ -1016,8 +1222,17 @@ void HeadlessClient::onEquipReport(std::span<const std::uint8_t> m)
         break;
     }
     case Op::ReportEquip: { // Gui_Inv_OnItemEquipped
-        if (netCode == secondary) {
+        if (netCode == secondary && netCode != swapLate_.secondary) {
             setSecondaryWeapon(0); // the secondary is in hand now
+        }
+        // (noxcpp, VD-84) A swap given up on for want of an answer: its secondary's equip coming
+        // after all (once) keeps it the secondary (the weapon asked back on takes it off again);
+        // that weapon's own report ends it, and so does any new equip or take-off asked.
+        if (netCode == swapLate_.secondary) {
+            swapLate_.secondary = 0;
+        }
+        if (netCode == swapLate_.back) {
+            swapLate_ = {};
         }
         const auto item = inv.find(netCode);
         const std::uint32_t bit = item != inv.end() ? weaponBit(item->second.typeId) : 0;
@@ -1199,6 +1414,9 @@ void HeadlessClient::handleMessage(std::span<const std::uint8_t> m, std::uint32_
     case Op::NoxcppCoop:
     case Op::NoxcppModeUi: // (a script mode's UI: modes/script's UI client, when we asked for it)
         // (a mode's own, by its opcode: setNoxcppHandler)
+        if (noxcppTap_) {
+            noxcppTap_(m); // ((noxcpp) a replay's: replayNoxcppMessage after a seek)
+        }
         if (const auto h = noxcppHandlers_.find(m[0]); h != noxcppHandlers_.end() && h->second) {
             h->second(m);
         }
@@ -1355,7 +1573,9 @@ void HeadlessClient::handleMessage(std::span<const std::uint8_t> m, std::uint32_
         // CliNet_OnPacket's 0xC7: MSG_SERVER_QUIT_ACK sent at once on its own (Net_Send flags 2),
         // then Game_FinishQuit: the game left as any leave is (the client's teardown sends
         // OUTGOING_CLIENT and waits for its ack: quit()).
-        if (stage_ == Stage::WaitingMap || stage_ == Stage::Downloading || stage_ == Stage::InGame) {
+        if (replay_) {
+            event(ClientEvent::Kind::Log, "the host has ended the game"); // ((noxcpp) a replay: noted)
+        } else if (stage_ == Stage::WaitingMap || stage_ == Stage::Downloading || stage_ == Stage::InGame) {
             const std::uint8_t ack[] = {static_cast<std::uint8_t>(Op::ServerQuitAck)};
             conn_.sendUnreliableNow(ack);
             endReason_ = EndReason::ServerQuit;
@@ -1464,6 +1684,44 @@ std::filesystem::path gameDataCachePath(const std::filesystem::path& mapCache, t
     return mapCache / "gamedata" / (std::string(file.substr(0, dot)) + "-" + hex + std::string(file.substr(dot)));
 }
 
+/// (Client level 18) A big file's download kept as it comes (kPartialStep at a time) beside where it
+/// goes, so a client that leaves mid-way takes it up from there (kWantFrom).
+std::filesystem::path partialPath(const std::filesystem::path& cached)
+{
+    std::filesystem::path p = cached;
+    p += ".partial";
+    return p;
+}
+constexpr std::size_t kPartialStep = 1u << 20;
+/// (GameDataIn::written) Its ".partial" let go: a write to it failed, so none is kept this time.
+constexpr std::size_t kNoPartial = static_cast<std::size_t>(-1);
+
+/// The ".partial" files of `file`'s kind but another CRC (`keep` aside) removed: a download of a
+/// file the server no longer has (the mod changed, another host's) is never taken up, and at most
+/// one of each kind is kept (its size the kind's most).
+void removeOtherPartials(const std::filesystem::path& keep)
+{
+    const std::string name = keep.filename().string(); // "<stem>-<CRC>.<ext>.partial" (ASCII)
+    const std::size_t dash = name.rfind('-');
+    const std::size_t dot = name.find('.', dash == std::string::npos ? 0 : dash);
+    if (dash == std::string::npos || dot == std::string::npos) {
+        return;
+    }
+    const std::string stem = name.substr(0, dash + 1);
+    const std::string ext = name.substr(dot); // ".bag.partial"
+    std::error_code ec;
+    std::vector<std::filesystem::path> gone;
+    for (const auto& e : std::filesystem::directory_iterator(keep.parent_path(), ec)) {
+        const std::string other = e.path().filename().string();
+        if (other != name && other.size() == name.size() && other.starts_with(stem) && other.ends_with(ext)) {
+            gone.push_back(e.path());
+        }
+    }
+    for (const std::filesystem::path& p : gone) {
+        std::filesystem::remove(p, ec);
+    }
+}
+
 /// Whether `bytes` are the file the set told: its size, CRC and SHA-256 (another host's file
 /// made to the same CRC, kept in the cache under that name, isn't).
 bool isToldFile(std::span<const std::uint8_t> bytes, const net::gamedata::SetEntry& e)
@@ -1527,7 +1785,10 @@ void HeadlessClient::onGameData(std::span<const std::uint8_t> m)
         GameDataIn in;
         in.pending = true;
         in.hash = set->hash;
+        // (Client level 18: a server that sends a mod's pictures or texts takes kWantFrom.)
+        in.resumable = std::ranges::any_of(set->files, [](const net::gamedata::SetEntry& e) { return things::isModArtFile(e.kind); });
         std::vector<things::DataFile> want;
+        std::vector<net::gamedata::WantFrom> wantFrom;
         for (const net::gamedata::SetEntry& e : set->files) {
             things::DataFileBytes f;
             f.kind = e.kind;
@@ -1545,15 +1806,37 @@ void HeadlessClient::onGameData(std::span<const std::uint8_t> m)
             if (!have && !mapCache_.empty()) {
                 have = cachedFile(gameDataCachePath(mapCache_, e.kind, e.crc), e); // (another file of that CRC there: downloaded over it)
             }
+            std::size_t kept = 0;
             if (have) {
                 f.bytes = std::move(*have);
                 in.received += e.size;
             } else {
                 in.wanted.push_back(in.files.size());
                 want.push_back(e.kind);
+                // (A big one's download left part way: taken up from there. Its bytes are checked
+                // with the rest when it's whole.)
+                if (in.resumable && e.size > kPartialStep && !mapCache_.empty() && !replay_) { // ((noxcpp) a replay's: never the cache's)
+                    const std::filesystem::path partial = partialPath(gameDataCachePath(mapCache_, e.kind, e.crc));
+                    removeOtherPartials(partial);
+                    std::error_code ec;
+                    const std::uintmax_t n = std::filesystem::is_regular_file(partial, ec) ? std::filesystem::file_size(partial, ec) : 0;
+                    if (!ec && n > 0 && n < e.size) {
+                        try {
+                            f.bytes = readFileBytes(partial);
+                            kept = f.bytes.size() < e.size ? f.bytes.size() : 0;
+                            f.bytes.resize(kept);
+                        } catch (const std::exception&) {
+                            f.bytes.clear();
+                        }
+                        in.received += kept;
+                    }
+                }
+                wantFrom.push_back({e.kind, static_cast<std::uint32_t>(kept)});
             }
+            in.fromWire.push_back(!have && kept == 0);
             in.files.push_back(std::move(f));
             in.sizes.push_back(e.size);
+            in.written.push_back(kept);
         }
         gameData_ = std::move(in);
         if (want.empty()) {
@@ -1561,7 +1844,7 @@ void HeadlessClient::onGameData(std::span<const std::uint8_t> m)
             return;
         }
         event(ClientEvent::Kind::Log, "this game's mod has its own game data files: downloading " + std::to_string(want.size()) + " of them");
-        queueReliable(net::gamedata::encodeWant(want));
+        queueReliable(gameData_.resumable ? net::gamedata::encodeWantFrom(wantFrom) : net::gamedata::encodeWant(want));
         return;
     }
     if (framed->sub != net::gamedata::kChunk || !gameData_.pending || gameData_.wanted.empty()) {
@@ -1576,12 +1859,42 @@ void HeadlessClient::onGameData(std::span<const std::uint8_t> m)
         failGameData("the server sent this mod's game data out of order");
         return;
     }
+    if (f.bytes.capacity() < size) {
+        f.bytes.reserve(size); // (once: a mod's video.bag may be tens of MB)
+    }
     f.bytes.insert(f.bytes.end(), chunk->bytes.begin(), chunk->bytes.end());
     gameData_.received += chunk->bytes.size();
+    std::size_t& written = gameData_.written[at];
+    const std::filesystem::path partial =
+        gameData_.resumable && size > kPartialStep && !mapCache_.empty() && !replay_ ? partialPath(gameDataCachePath(mapCache_, f.kind, f.crc))
+                                                                                     : std::filesystem::path{};
     if (f.bytes.size() < size) {
+        // (A big one kept as it comes, a step at a time: a client that leaves takes it up there.)
+        if (!partial.empty() && written != kNoPartial && f.bytes.size() - written >= kPartialStep) {
+            std::error_code ec;
+            std::filesystem::create_directories(partial.parent_path(), ec);
+            bool ok = false;
+            {
+                std::ofstream out(partial, std::ios::binary | (written == 0 ? std::ios::trunc : std::ios::app));
+                out.write(reinterpret_cast<const char*>(f.bytes.data() + written), static_cast<std::streamsize>(f.bytes.size() - written));
+                out.close();
+                ok = !out.fail();
+            }
+            if (ok) {
+                written = f.bytes.size();
+            } else {
+                // (Part of a step may be in it: never taken up, nor written to again this time.)
+                std::filesystem::remove(partial, ec);
+                written = kNoPartial;
+            }
+        }
         return; // (more to come)
     }
     const std::string name(things::dataFileName(f.kind));
+    if (!partial.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(partial, ec); // (whole now: right or wrong, never taken up again)
+    }
     if (io::crc32(f.bytes) != f.crc || crypto::sha256(f.bytes) != f.digest) {
         failGameData("this mod's " + name + " came damaged (not the CRC and SHA-256 the server told)");
         return;
@@ -1590,7 +1903,7 @@ void HeadlessClient::onGameData(std::span<const std::uint8_t> m)
         failGameData("this mod's " + name + " from the server can't be read: " + bad);
         return;
     }
-    if (!mapCache_.empty()) {
+    if (!mapCache_.empty() && !replay_) { // ((noxcpp) a replay writes nothing)
         // Kept for this mod's next game (a whole file or none: written beside, then renamed).
         const std::filesystem::path path = gameDataCachePath(mapCache_, f.kind, f.crc);
         std::error_code ec;
@@ -1610,8 +1923,10 @@ void HeadlessClient::finishGameData()
     std::vector<things::DataFileBytes> files = std::move(gameData_.files);
     std::vector<std::uint8_t> held = std::move(gameData_.heldUseMap);
     const std::uint32_t hash = gameData_.hash;
+    gameDataFromWire_ = std::move(gameData_.fromWire);
     gameData_ = GameDataIn{};
     const std::string why = gameDataHandler_ ? gameDataHandler_(hash, files) : std::string("no reader for it");
+    gameDataFromWire_.clear();
     if (!why.empty()) {
         failGameData("this game's mod's game data can't be read: " + why);
         return;
@@ -1642,6 +1957,7 @@ void HeadlessClient::onUseMap(std::span<const std::uint8_t> m)
 {
     const auto useMap = decode<msg::UseMap>(m);
     mapName_ = readAscii(useMap.mapName);
+    mapCrc_ = useMap.crc;
     std::string stem = mapName_;
     if (const auto dot = stem.rfind('.'); dot != std::string::npos) {
         stem.resize(dot);
@@ -1931,6 +2247,10 @@ void HeadlessClient::finishDownload()
         if (file.crc != download_.expectedCrc) {
             throw FormatError("downloaded map has a different CRC");
         }
+        if (replay_) {
+            // ((noxcpp) a replay writes nothing: its maps are inside it or installed)
+            throw FormatError("a replay's map isn't kept from its download");
+        }
         const auto dir = mapCache_ / download_.name;
         std::filesystem::create_directories(dir);
         writeFileBytes(dir / (download_.name + ".nxz"), download_.data);
@@ -2076,7 +2396,16 @@ void HeadlessClient::onInform(std::span<const std::uint8_t> m)
         pushEvent(std::move(kill));
         break;
     }
-    case 15: text = "[" + readAscii(m.subspan(3)) + "]"; break;
+    case 15: {
+        const std::string id = readAscii(m.subspan(3));
+        // (noxcpp, VD-84) The swap's equip refused with its line (too weak, another class's
+        // weapon): the weapon put away goes back on. The line shows as ever.
+        if (pendingSecondary_ != 0 && (id == "weapon.c:WeaponEquipStrengthFail" || id == "weapon.c:WeaponEquipClassFail")) {
+            swapRefused();
+        }
+        text = "[" + id + "]";
+        break;
+    }
     case 16: text = "wrong team"; break;
     case 18: text = name(a) + " left the game"; break;
     default: return;
@@ -2228,6 +2557,9 @@ void HeadlessClient::gameFrame(std::uint32_t nowMs)
 
 void HeadlessClient::queueUnreliable(std::vector<std::uint8_t> bytes)
 {
+    if (replay_) {
+        return; // ((noxcpp) a replay sends nothing)
+    }
     if (tracer_) {
         tracer_(true, bytes);
     }
@@ -2240,6 +2572,9 @@ void HeadlessClient::queueUnreliable(std::vector<std::uint8_t> bytes)
 
 void HeadlessClient::queueReliable(std::vector<std::uint8_t> bytes)
 {
+    if (replay_) {
+        return;
+    }
     if (tracer_) {
         tracer_(true, bytes);
     }

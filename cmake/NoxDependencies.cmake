@@ -76,6 +76,15 @@ FetchContent_Declare(zstd
 )
 FetchContent_MakeAvailable(zstd)
 
+# miniz (MIT): inflate for the in-client updater (noxcore update/install: the release zips and the
+# Linux tarball are deflated; io/zip.hpp reads stored entries only). Its reading half only.
+FetchContent_Declare(miniz
+    URL https://github.com/richgel999/miniz/releases/download/3.0.2/miniz-3.0.2.zip
+    URL_HASH SHA256=ADA38DB0B703A56D3DD6D57BF84A9C5D664921D870D8FEA4DB153979FB5332C5
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(miniz)
+
 # dr_mp3 (public domain / MIT-0): decodes the game's speech (dialog\*.wav holds MP3 data).
 FetchContent_Declare(dr_mp3
     URL https://raw.githubusercontent.com/mackron/dr_libs/51e61d308dde6b437fce0c5fabb32cd86b40f4d7/dr_mp3.h
@@ -167,9 +176,12 @@ if(NOX_BUILD_SDL)
     set(UPNPC_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(UPNPC_BUILD_SAMPLE OFF CACHE BOOL "" FORCE)
     set(UPNPC_NO_INSTALL ON CACHE BOOL "" FORCE)
+    # (The project's own GitHub tag: the same sources as its site's release tarball but for the
+    # files' $Id lines, from a host the automatic builds can always reach.)
     FetchContent_Declare(miniupnpc
-        URL https://miniupnp.tuxfamily.org/files/miniupnpc-2.3.3.tar.gz
-        URL_HASH SHA256=D52A0AFA614AD6C088CC9DDFF1AE7D29C8C595AC5FDD321170A05F41E634BD1A
+        URL https://github.com/miniupnp/miniupnp/archive/refs/tags/miniupnpc_2_3_3.tar.gz
+        URL_HASH SHA256=8CF2C833B3E76FC4893FF29C2A376E3394962449E5970E373C0A91421724D222
+        SOURCE_SUBDIR miniupnpc
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     )
     FetchContent_MakeAvailable(miniupnpc)

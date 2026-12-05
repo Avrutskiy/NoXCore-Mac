@@ -87,6 +87,8 @@ public:
         bool wolGame = false;
         /// soundset.bin's creature sound sets (null: creatures make none of their own sounds).
         const things::SoundSets* soundSets = nullptr;
+        /// (noxcpp, client level 19) A mod's own sounds (World::modSounds; null: none).
+        const things::ModSoundBank* modSounds = nullptr;
         /// The frame's sounds at most (World::soundLimit): a host that sends and frees them each
         /// frame passes the exe's 0x80; 0 none.
         std::size_t frameSounds = 0;
@@ -234,6 +236,10 @@ private:
     void updateWorld(std::uint32_t now);
     /// The tick's end: the timed pause, the next frame's count, the map's start, the level-up's end.
     void tickEnd();
+    /// (noxcpp) tickEnd's save request waiting on its host (`held`: why): logged once past 10 s.
+    void watchSaveWait(std::string_view held);
+    /// (noxcpp) A failed save's line to the host ("The game could not be saved.").
+    void tellSaveFailed(const ServerObject& host);
     void loadMapKeeping(const map::MapFile& map, World* old, std::string_view fileName, std::string_view waypoint = {});
     // loadMapKeeping's steps (server.cpp), in its order.
     std::vector<std::uint32_t> leaveOldMap(World* old);
@@ -313,6 +319,10 @@ private:
     std::function<void(Fight&, ServerObject&)> questSendSave_;    ///< (World's, given each map)
     std::function<void(Fight&, ServerObject&)> questSaveAndKick_;
     std::function<bool(const std::string&, ServerObject*)> saveGame_; ///< (the host's; none, saved)
+    /// (noxcpp) The tick a save request was first seen waiting for its host, and whether that long a
+    /// wait was logged (once a request): the save log's own, not the game's.
+    std::optional<std::uint64_t> saveWaitSince_;
+    bool saveWaitLogged_ = false;
     HostClient* hostClient_ = nullptr;
     ModeHooks* modeHooks_ = nullptr; ///< (World::modeHooks, given each map)
     std::filesystem::path saveFolder_; ///< (Game_GetWorkDir: where Save\ is; none, no saved copies)

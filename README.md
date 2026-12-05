@@ -110,6 +110,16 @@ For a custom location, pass `--user-dir "/path/to/UserData"`. It changes the set
 and the default save location to its `Save` subfolder. An explicit
 `--save-dir "/path/to/Save"` overrides the save location and skips automatic save import.
 
+**Save backups:** before a character or a saved game is written over, the one there is kept in a
+`Backups` folder beside it (the newest ten of each character, five of each saved game, at most one
+every five minutes), and so is one you delete. The character screen's **Restore backup...** lists
+them, a deleted character's or saved game's too, and puts one back.
+
+**Updates:** release packages carry an `updateloc.txt` beside the program, which turns on Options'
+**Check for Updates**: the project site is asked for a newer package (and newer HD images),
+and the client offers to download and install it (only the package's own files, the mods it ships
+among them: never saves, settings, the HD pack or mods of your own). Builds from source have no `updateloc.txt` and never contact anything.
+
 ## What's in this repository
 
 | Folder | What it holds |

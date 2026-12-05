@@ -27,6 +27,7 @@
 #include "noxcore/server/teleport.hpp"
 #include "noxcore/things/object_class.hpp"
 #include "noxcore/things/thing_db.hpp"
+#include "noxcore/util/clock.hpp"
 #include "noxcore/server/world.hpp"
 #include "noxcore/util/x87.hpp"
 
@@ -2208,7 +2209,7 @@ void DelveDirector::runCampfire(GameHost& host)
     for (auto it = celebrations_.begin(); it != celebrations_.end();) {
         const std::uint32_t age = frame - it->from;
         if (age > data().every.celebration) {  // (75 frames: 2.5 s)
-            if (ServerObject* glow = world.byExtent(it->glow)) {
+            if (ServerObject* glow = world.storedLoose(it->glow, "LevelUp")) { // (only its glow: never what took the extent)
                 glow->pendingDelete = true;
             }
             it = celebrations_.erase(it);
@@ -2847,11 +2848,11 @@ DelveDirector::~DelveDirector() = default;
 
 namespace {
 
-// A steady clock in milliseconds, for the bot's client.
+// A steady clock in milliseconds, for the bot's client: the program's own (util::processMs), never
+// the machine's time since boot cut to 32 bits, whose wrap a timer would read as far off.
 std::uint32_t steadyMs()
 {
-    using namespace std::chrono;
-    return static_cast<std::uint32_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+    return util::processMs();
 }
 
 } // namespace

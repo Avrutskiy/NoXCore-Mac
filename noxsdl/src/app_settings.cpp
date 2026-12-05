@@ -5,6 +5,7 @@
 #include "backend_hooks.hpp"
 #include "effects_draw.hpp"
 #include "language_pick.hpp"
+#include "mod_hotkeys.hpp"
 #include "snapshot_pacing.hpp"
 
 #include "noxcore/io/file.hpp"
@@ -134,6 +135,11 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
         std::string name = line.substr(0, eq);
         std::erase_if(name, [](char c) { return c == ' ' || c == '\t'; });
         const bool on = std::atoi(line.c_str() + eq + 1) != 0;
+        // ((noxcpp) The accessibility options: InterfaceSize, TextSize, ColourBlind, Subtitles.)
+        if (a11y::Settings a = e.accessibility(); a11y::readSetting(name, std::string_view(line).substr(eq + 1), a)) {
+            e.setAccessibility(a);
+            continue;
+        }
         if (name == "FrameRate") {
             e.frameRate = on;
         } else if (name == "Bloom") {
@@ -182,6 +188,10 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
             e.serverMapVote = on;
         } else if (name == "ExactMaths") {
             e.exactMaths = on;
+        } else if (name == "UpdateCheck") {
+            e.updateCheck = on;
+        } else if (name == "RecordGames") {
+            e.recordGames = on;
         } else if (name == "MouseSpeed") {
             e.mouseSpeed = std::clamp(std::atoi(line.c_str() + eq + 1), OptionsWindow::kMouseSpeedMin,
                                       OptionsWindow::kMouseSpeedMax);
@@ -198,6 +208,20 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
             e.charactersModeOnlyLocal = on;
         } else if (name == "WeatherEffects") {
             e.weather = std::clamp(std::atoi(line.c_str() + eq + 1), 0, 2);
+        } else if (name.starts_with("ModHotkey.")) {
+            // (A mod's hotkey's key as the player gave it: nox.cfg's name, or None.)
+            std::string key = line.substr(eq + 1);
+            std::erase_if(key, [](char c) { return c == ' ' || c == '\t' || c == '\r'; });
+            if (modkeys::fromSettingName(name) && (key == modkeys::kNoKey || nox::config::findKey(key))) {
+                e.modHotkeys[name] = key;
+            }
+        } else if (name == modkeys::kReplayKeepSetting) {
+            // ((noxcpp) the replay keep key: nox.cfg's name of one, or None)
+            std::string key = line.substr(eq + 1);
+            std::erase_if(key, [](char c) { return c == ' ' || c == '\t' || c == '\r'; });
+            if (key == modkeys::kNoKey || nox::config::findKey(key)) {
+                e.replayKeepKey = key;
+            }
         } else if (name.size() == 14 && name.starts_with("ModAbilityKey") && name[13] >= '1' && name[13] <= '4') {
             // (A key's name as nox.cfg has it; one the game doesn't know, or none: the default kept.)
             std::string key = line.substr(eq + 1);
@@ -219,18 +243,27 @@ void saveExtras(const App& app, const OptionsWindow::Extras& e)
         << "\nHDImages = " << e.hdImages << "\nOriginalFonts = " << e.originalFonts << "\nGamma = " << e.gamma << "\nMouseAccel = " << e.mouseAccel
         << "\nMouseSpeed = " << e.mouseSpeed << "\nMouseSpeed3D = " << e.mouseSpeed3D << "\nKillFeed = " << e.killFeed << "\nDisplay = " << e.display
         << "\nVSync = " << e.vsync << "\nServerUpdateRate = " << e.serverUpdateRate
-        << "\nServerMapVote = " << e.serverMapVote << "\nExactMaths = " << e.exactMaths << "\nPendingChanges = " << e.pendingView
+        << "\nServerMapVote = " << e.serverMapVote << "\nExactMaths = " << e.exactMaths << "\nUpdateCheck = " << e.updateCheck << "\nRecordGames = " << e.recordGames << "\nPendingChanges = " << e.pendingView
         << "\nWeatherEffects = " << e.weather << "\nCharactersModeOnlyHost = " << e.charactersModeOnlyHost
         << "\nCharactersModeOnlyJoin = " << e.charactersModeOnlyJoin << "\nCharactersModeOnlyLocal = " << e.charactersModeOnlyLocal << "\nCsfText = "
         << (e.csfText == OptionsWindow::Extras::kCsfTextCp1251   ? (e.csfShift >= 0 ? "cp1251:" + std::to_string(e.csfShift) : std::string("cp1251"))
             : e.csfText == OptionsWindow::Extras::kCsfTextLatin1 ? std::string("latin1")
                                                                  : std::string("auto"))
         << "\n";
+    out << a11y::settingLines(e.accessibility());
     if (!e.language.empty()) {
         out << "Language = " << e.language << "\n"; // (only when set: an unset one stays chosen at start)
     }
     for (std::size_t i = 0; i < e.modAbilityKeys.size(); ++i) {
         out << "ModAbilityKey" << (i + 1) << " = " << e.modAbilityKeys[i] << "\n";
+    }
+    if (e.replayKeepKey == modkeys::kNoKey || nox::config::findKey(e.replayKeepKey)) {
+        out << modkeys::kReplayKeepSetting << " = " << e.replayKeepKey << "\n";
+    }
+    for (const auto& [name, key] : e.modHotkeys) {
+        if (modkeys::fromSettingName(name) && (key == modkeys::kNoKey || nox::config::findKey(key))) {
+            out << name << " = " << key << "\n"; // (only a setting's name and a key's: a line each)
+        }
     }
     if (!out) {
         SDL_Log("noxcore.cfg: couldn't write it");
@@ -265,9 +298,15 @@ OptionsWindow::Extras currentExtras(const App& app)
     e.serverUpdateRate = app.serverUpdateRate;
     e.serverMapVote = app.serverMapVote;
     e.exactMaths = app.exactMaths;
+    e.updateCheck = app.updateCheck;
+    e.updateLocation = app.updatePackaged;
+    e.recordGames = app.recordGames;
+    e.setAccessibility(a11y::current());
     e.pendingView = static_cast<int>(app.pendingView);
     e.weather = app.weatherEffects;
     e.modAbilityKeys = app.modAbilityKeyNames;
+    e.modHotkeys = app.modHotkeys;
+    e.replayKeepKey = app.replayKeepKey;
     const auto modeOnly = [&app](std::string_view screen) {
         const auto it = app.charactersModeOnly.find(screen);
         return it != app.charactersModeOnly.end() && it->second;
@@ -462,9 +501,15 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
     app.serverUpdateRate = e.serverUpdateRate;
     app.serverMapVote = e.serverMapVote;
     app.exactMaths = e.exactMaths;
+    app.updateCheck = e.updateCheck; // (read at start: a change counts from the next)
+    app.recordGames = e.recordGames; // ((noxcpp) from the next game joined)
+    // ((noxcpp) The accessibility options, at once: read as the HUD, the text and the colours are drawn.)
+    a11y::current() = {a11y::interfacePercent(e.interfaceSize), a11y::textPercent(e.textSize), e.colourBlind, e.subtitles};
     app.pendingView = static_cast<nox::mapedit::PendingView>(std::clamp(e.pendingView, 0, 2));
     app.weatherEffects = std::clamp(e.weather, 0, 2);
     app.modAbilityKeyNames = e.modAbilityKeys;
+    app.modHotkeys = e.modHotkeys;
+    app.replayKeepKey = e.replayKeepKey;
     app.charactersModeOnly = {{"host", e.charactersModeOnlyHost}, {"join", e.charactersModeOnlyJoin}, {"local", e.charactersModeOnlyLocal}};
     for (std::size_t i = 0; i < e.modAbilityKeys.size(); ++i) {
         const auto* key = nox::config::findKey(e.modAbilityKeys[i]);
@@ -570,10 +615,14 @@ void applyTextCodepage(App& app)
 
 /// NoX Core's own text's language, once at start after applyTextCodepage (language_pick.hpp):
 /// noxcore.cfg's Language, else nox.csf's, else the system's, else English. Before the menus and
-/// windows are built, so they are built in it.
+/// windows are built, so they are built in it. (noxcpp) Then nox.csf's fallback in that language
+/// for the labels it lacks (attachCsfFallback).
 void applyLanguage(App& app)
 {
     pickLanguage(app.language, app.strings.get(), nox::strings::wireCodepage());
+    if (app.strings) {
+        attachCsfFallback(*app.strings);
+    }
 }
 
 /// Opens the Options window on the current settings (in a game the resolution stays).

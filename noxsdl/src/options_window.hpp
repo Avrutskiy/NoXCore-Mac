@@ -26,7 +26,9 @@
 //                         acceleration, VSync and the original style fonts (Extras), in the panel's own checkbox style; the mouse's speed, a
 //                         slider; then two drop-downs: Smoothing (Off / Smooth Movement / Smooth
 //                         Network / Match Server) and Display (Windowed / Fullscreen Windowed /
-//                         Fullscreen); and on More, Weather Effects (On / Reduced / Off).
+//                         Fullscreen); and on More, Weather Effects (On / Reduced / Off), and
+//                         the accessibility options (accessibility.hpp): Colour-Blind Colours and
+//                         Subtitles, switches, and Interface Size and Text Size, sliders.
 //   the panel's tabs      (noxsdl's) General and More along its top, in the game's tab look (the
 //                         Server Settings' tabs, servopts.wnd): More has the rarely changed
 //                         switches (Soft Shadow Edge, Fade Objects, Render GUI, Frame Rate), HD
@@ -36,6 +38,7 @@
 // Changes apply at once (onChange); nox.cfg is written when the window closes.
 #pragma once
 
+#include "accessibility.hpp"
 #include "gui.hpp"
 #include "options_trip.hpp"
 
@@ -45,6 +48,7 @@
 #include <array>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <span>
 #include <string>
 #include <vector>
@@ -98,6 +102,27 @@ public:
         /// The speed the Mouse slider shows and sets.
         int& sliderSpeed() { return view3d ? mouseSpeed3D : mouseSpeed; }
         bool killFeed = true;      ///< Kill Feed: the game's kill feed at the top (off: the console only)
+        /// (noxcpp) Check for Updates (the More page): a release package's update check
+        /// (updater.hpp), on by default; greyed without updateLocation (a package's updateloc.txt).
+        bool updateCheck = true;
+        bool updateLocation = false;
+        /// (noxcpp) Record Games (replay_file.hpp): every game played recorded into the replays
+        /// folder; off unless set.
+        bool recordGames = false;
+        /// (noxcpp) The accessibility options (the More page; accessibility.hpp): Interface Size
+        /// and Text Size (percent), Colour-Blind Colours, Subtitles.
+        int interfaceSize = 100;
+        int textSize = 100;
+        bool colourBlind = false;
+        bool subtitles = false;
+        a11y::Settings accessibility() const { return {interfaceSize, textSize, colourBlind, subtitles}; }
+        void setAccessibility(const a11y::Settings& a)
+        {
+            interfaceSize = a.interfaceSize;
+            textSize = a.textSize;
+            colourBlind = a.colourBlind;
+            subtitles = a.subtitles;
+        }
         /// Display: 0 a window, 1 fullscreen windowed (borderless, the desktop's size), 2 fullscreen
         /// (exclusive, the desktop's display mode).
         int display = 0;
@@ -117,6 +142,12 @@ public:
         /// Not shown here: the keys of a mod's ability strip's four buttons (client level 8:
         /// noxcore.cfg's ModAbilityKey1-4, nox.cfg's key names; the stock table leaves 3-6 free).
         std::array<std::string, 4> modAbilityKeys{"3", "4", "5", "6"};
+        /// Not shown here (Input Config's mod section: mod_hotkeys.hpp): the keys the player gave a
+        /// mod's hotkeys, by setting name ("ModHotkey.<mod>.<hotkey>") to nox.cfg's key name (None: no key).
+        std::map<std::string, std::string> modHotkeys;
+        /// Not shown here (Input Config's NoX Core row): the key that keeps this game's replay
+        /// (noxcore.cfg's ReplayKeepKey: nox.cfg's key name, None: no key).
+        std::string replayKeepKey = "F8";
         /// Not shown here: the character screen's switch (character_labels.hpp), each screen's:
         /// its characters for the game's mode alone, not every one (noxcore.cfg's
         /// CharactersModeOnlyHost, ...Join, ...Local).
@@ -152,6 +183,9 @@ public:
     /// The tooltip for what's under the mouse: noxsdl's switches say what they do, with their
     /// upsides and downsides (the game's own have none).
     std::string tooltip() const;
+
+    /// (noxcpp) Tests (--open-options): the panel turned to page `page` (0 General, 1 More).
+    void showPageForTest(int page) { showPage(page); }
 
     void update(std::uint64_t nowMs);
     void draw(SDL_Renderer* renderer, int width, int height);
@@ -193,6 +227,8 @@ private:
     void showResolutions(int inUse, bool open);
     /// The mouse speed's label, with the speed ("Mouse x1.25").
     void setMouseText();
+    /// (noxcpp) Interface Size's and Text Size's labels, with their sizes ("Text x1.50").
+    void setSizeTexts();
     /// The panel's page shown (0 General, 1 More): its tab lit, its rows shown, the other's hidden.
     void showPage(int page);
 

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <system_error>
@@ -651,6 +652,107 @@ std::vector<ModListing> listMods(const fs::path& modsDir)
     }
     std::ranges::sort(out, {}, [](const ModListing& l) { return u8text(l.folder.filename()); });
     return out;
+}
+
+std::optional<ModeErrors> readModeErrors(const std::vector<std::string>& lines, std::string_view uiScript)
+{
+    constexpr std::string_view kHead = "errors ";
+    if (lines.empty() || !lines[0].starts_with(kHead)) {
+        return std::nullopt;
+    }
+    ModeErrors out;
+    out.newest = static_cast<std::uint32_t>(std::strtoul(lines[0].c_str() + kHead.size(), nullptr, 10));
+    for (std::size_t i = 1; i < lines.size(); ++i) {
+        const std::string& l = lines[i];
+        const auto space = l.find(' ');
+        if (space == std::string::npos) {
+            continue;
+        }
+        RuntimeProblem p;
+        p.serial = static_cast<std::uint32_t>(std::strtoul(l.c_str(), nullptr, 10));
+        std::string_view rest = std::string_view(l).substr(space + 1);
+        if (rest.starts_with("ui ")) {
+            p.ui = true;
+            rest.remove_prefix(3);
+        } else if (rest.starts_with("server ")) {
+            rest.remove_prefix(7);
+        } else {
+            continue;
+        }
+        p.message = std::string(rest);
+        // Where: the first "<path>.luau:<line>:", or a UI chunk's "ui (<id>):<line>:".
+        std::size_t at = rest.find(".luau:");
+        std::size_t start = std::string_view::npos;
+        std::size_t digits = std::string_view::npos;
+        if (at != std::string_view::npos) {
+            start = at;
+            while (start > 0 && rest[start - 1] != ' ' && rest[start - 1] != '"' && rest[start - 1] != '\'') {
+                --start;
+            }
+            p.file = std::string(rest.substr(start, at + 5 - start));
+            digits = at + 6;
+        } else if (const auto ui = rest.find("ui ("); ui != std::string_view::npos) {
+            if (const auto close = rest.find("):", ui); close != std::string_view::npos) {
+                p.file = std::string(uiScript);
+                digits = close + 2;
+            }
+        }
+        if (digits != std::string_view::npos) {
+            int n = 0;
+            while (digits < rest.size() && rest[digits] >= '0' && rest[digits] <= '9' && n < 1000000) {
+                n = n * 10 + (rest[digits++] - '0');
+            }
+            p.line = n;
+        }
+        out.problems.push_back(std::move(p));
+    }
+    return out;
+}
+
+void RuntimeErrors::restart()
+{
+    problems_.clear();
+    seen_ = 0;
+    ++test_;
+    asked_ = false;
+    nextMs_ = 0;
+}
+
+std::optional<std::pair<std::string, std::uint32_t>> RuntimeErrors::due(std::uint64_t nowMs)
+{
+    if (asked_ || nowMs < nextMs_) {
+        return std::nullopt;
+    }
+    asked_ = true;
+    nextMs_ = nowMs + 1000;
+    return std::pair{"mode errors " + std::to_string(seen_), test_};
+}
+
+void RuntimeErrors::answered(std::uint32_t ticket, const std::vector<std::string>& lines, std::string_view uiScript)
+{
+    if (ticket != test_) {
+        return; // (the last test's: this one asks for itself)
+    }
+    asked_ = false;
+    const auto got = readModeErrors(lines, uiScript);
+    if (!got) {
+        return;
+    }
+    if (got->newest < seen_) {
+        seen_ = 0; // (another game's mode: its numbers start again)
+    }
+    for (const RuntimeProblem& p : got->problems) {
+        if (p.serial <= seen_) {
+            continue;
+        }
+        if (std::ranges::none_of(problems_, [&](const RuntimeProblem& q) { return q.message == p.message && q.ui == p.ui; })) {
+            if (problems_.size() >= 50) {
+                problems_.erase(problems_.begin());
+            }
+            problems_.push_back(p);
+        }
+    }
+    seen_ = std::max(seen_, got->newest);
 }
 
 std::string mapPrefixProblem(std::string_view prefix, const fs::path& modsDir, const fs::path& self, std::string_view selfId,

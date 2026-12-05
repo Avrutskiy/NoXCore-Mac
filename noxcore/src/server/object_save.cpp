@@ -15,6 +15,7 @@
 #include "noxcore/server/script_host.hpp"
 #include "noxcore/server/spells.hpp"
 #include "noxcore/things/field_guide.hpp"
+#include "noxcore/things/mod_sounds.hpp"
 #include "noxcore/things/object_class.hpp"
 #include "noxcore/things/spell_ids.hpp"
 
@@ -161,6 +162,7 @@ private:
     /// xfer_saveObj: its record, then what it holds (nested), into `out`.
     bool saveObj(const ServerObject& o, std::vector<map::ObjectRecord>& out, const std::vector<const ServerObject*>* items = nullptr);
     std::vector<std::uint8_t> recordData(const ServerObject& o, std::size_t held);
+    std::vector<std::uint8_t> recordFields(const ServerObject& o, std::size_t held);
     map::ObjectHeader header(const ServerObject& o, std::size_t held);
     xf::Data data(const ServerObject& o, const TypeFacts& f, const map::ObjectXfer* rec, std::uint16_t version);
     xf::Monster monster(const ServerObject& o, const TypeFacts& f, const xf::Monster* rec);
@@ -583,7 +585,10 @@ xf::ActionData Saver::actionData(const ServerObject& o, const xf::ActionData* re
     b.unknown6 = pairBytes(m.waypointsToX, m.waypointsToY);
     b.unknown7 = static_cast<std::uint32_t>(m.homeDirection);
     b.unknown8 = pairBytes(m.homeX, m.homeY);
-    b.sound = std::string(audio::soundName(m.heard));
+    // (noxcpp: a mod's own sound heard by its name, "mod:<name>", as it's read back.)
+    b.sound = m.heard >= audio::kModSoundBase && world_.modSounds && m.heard - audio::kModSoundBase < world_.modSounds->sounds.size()
+                  ? "mod:" + world_.modSounds->sounds[m.heard - audio::kModSoundBase].name
+                  : std::string(audio::soundName(m.heard));
     b.unknown9 = pairBytes(m.heardX, m.heardY);
     b.frame2 = m.heardAt;
     b.unknown10 = {m.animFrame, m.animDelay, m.animDone};
@@ -892,8 +897,19 @@ xf::MonsterGenerator Saver::generator(const ServerObject& o, const xf::MonsterGe
     return x;
 }
 
-// One record: the header, then its type's xfer fields at that xfer's current version.
+// One record: the header, then its type's xfer fields at that xfer's current version. (noxcpp: a
+// record that can't be written names its thing in the error, for the save's log line.)
 std::vector<std::uint8_t> Saver::recordData(const ServerObject& o, std::size_t held)
+{
+    try {
+        return recordFields(o, held);
+    } catch (const std::exception& ex) {
+        throw std::runtime_error(std::string(ex.what()) + " (" + o.typeName + " #" + std::to_string(o.extent) + ", script id " +
+                                 std::to_string(o.scriptId) + (o.holder != 0 ? ", held by #" + std::to_string(o.holder.key()) : std::string()) + ")");
+    }
+}
+
+std::vector<std::uint8_t> Saver::recordFields(const ServerObject& o, std::size_t held)
 {
     const TypeFacts* f = facts(o);
     if (!f) {

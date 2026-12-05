@@ -160,6 +160,9 @@ public:
         if (c_.audio_ && !file.empty()) {
             c_.audio_->dialog(std::string(file), volume);
         }
+        if (c_.hooks_.voice) {
+            c_.hooks_.voice(file);
+        }
     }
     void stopAllFades() override
     {
@@ -250,45 +253,6 @@ std::string Cinematics::text(const std::string& id) const
 
 // ------------------------------------------------------------------------------ the records
 
-// A free record (flag 1 clear), or nullptr when all are in use.
-Cinematics::Record* Cinematics::freeRecord()
-{
-    for (auto& r : records_) {
-        if (!(r.flags & 1)) {
-            return &r;
-        }
-    }
-    return nullptr;
-}
-
-// Ends every running record of kind `fx`, calling their callbacks; whether there was one.
-bool Cinematics::end(Fx fx)
-{
-    bool any = false;
-    for (auto& r : records_) {
-        if ((r.flags & 1) && r.fx == fx) {
-            r.flags &= ~1u;
-            auto done = std::move(r.done);
-            r.done = {};
-            if (done) {
-                done();
-            }
-            any = true;
-        }
-    }
-    return any;
-}
-
-const Cinematics::Record* Cinematics::find(Fx fx) const
-{
-    for (const auto& r : records_) {
-        if ((r.flags & 1) && r.fx == fx) {
-            return &r;
-        }
-    }
-    return nullptr;
-}
-
 void Cinematics::fadeToBlack(int frames, bool menu, std::function<void()> done)
 {
     // Draw_FadeInScreen.
@@ -313,19 +277,9 @@ void Cinematics::fadeToBlack(int frames, bool menu, std::function<void()> done)
 
 void Cinematics::fadeFromBlack(int frames, bool menu, std::function<void()> done)
 {
-    // Draw_FadeOutScreen: the map intro's black ended after.
-    end(Fx::FromBlack);
-    Record* r = freeRecord();
-    if (!r || frames <= 0) {
-        return;
-    }
-    r->flags = menu ? 5 : 1;
-    r->frames = frames;
-    r->acc = 0;
-    r->fx = Fx::FromBlack;
-    r->step = 0xFF0000 / frames;
-    r->done = std::move(done);
-    end(Fx::Black);
+    // Draw_FadeOutScreen: the map intro's black ended (noxcpp: first, a record free or not,
+    // OB-442: fade_records.hpp).
+    records_.fromBlack(frames, menu, std::move(done));
 }
 
 bool Cinematics::barsIn()
@@ -465,7 +419,7 @@ void Cinematics::endGame(int kind)
     pauseHost(-1, nox::server::PauseReason::Other);
     setHud(false);
     // (The game's end clears the records, before the menu's credits.)
-    for (auto& r : records_) {
+    for (auto& r : records_.records) {
         r.flags = 0;
         r.done = {};
     }
@@ -526,7 +480,7 @@ void Cinematics::run(int pass)
     const std::uint32_t want = pass ? 5u : 1u;
     auto& out = pass ? over_ : under_;
     out.clear();
-    for (auto& r : records_) {
+    for (auto& r : records_.records) {
         if ((r.flags & 5u) != want) {
             continue;
         }

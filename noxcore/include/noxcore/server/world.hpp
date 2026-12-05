@@ -15,6 +15,7 @@
 #include "noxcore/map/sections.hpp"
 #include "noxcore/strings/string_table.hpp"
 #include "noxcore/things/game_data.hpp"
+#include "noxcore/things/mod_sounds.hpp"
 #include "noxcore/things/modifier.hpp"
 #include "noxcore/things/monster_db.hpp"
 #include "noxcore/things/sound_sets.hpp"
@@ -488,6 +489,11 @@ struct ServerObject {
     /// Moves with the frame though it wouldn't join the motion (put on the updatable list by
     /// hand, unitAddToUpdatable: a cleansing flame).
     bool alwaysMoves = false;
+    /// noxcpp: the kind whose own ways it has (what the game decides by a creature's type name: a
+    /// zombie's rising, a mimic's sleep, a caster's spells...), as an id: its type's name's, but for a
+    /// type a mod or content pack added, the game's type it's made like (kindOf, at its making). (In
+    /// the padding before typeName.)
+    NameId kind = NameId::None;
     Name typeName;
     std::uint32_t classes = 0;
     std::uint32_t subclasses = 0;
@@ -2028,6 +2034,10 @@ public:
     const things::MonsterDb* monsterDb = nullptr;
     /// soundset.bin's creature sound sets (null: creatures make none of their own sounds).
     const things::SoundSets* soundSets = nullptr;
+    /// (noxcpp, client level 19) The game's mod's own sounds (things/mod_sounds.hpp: their names,
+    /// numbers from audio::kModSoundBase); null: none. Played as the game's are (sound.hpp), sent
+    /// to the clients by NoX Core's own message.
+    const things::ModSoundBank* modSounds = nullptr;
     /// The sounds' numbers (sound.hpp; the server's), for what asks whether a sound has files
     /// (getSevenDwords3). Null: none has.
     const SoundTable* soundTable = nullptr;
@@ -2211,13 +2221,14 @@ public:
     /// The objects take script ids from `nextScriptId` on (the exe's counter, carried from map to
     /// map) and are put in the world at `frame` (createAt's born frame and timer). `savedCopy`:
     /// the map is a saved game's copy, read under switch-to-solo (switchToSolo set from the
-    /// start: a saved creature keeps its health, as the game's read leaves it). Throws on a
-    /// malformed map.
+    /// start: a saved creature keeps its health, as the game's read leaves it). (noxcpp) `modSounds`:
+    /// the game's mod's own sounds, a saved creature's heard "mod:<name>" read back by them. Throws
+    /// on a malformed map.
     static World load(const map::MapFile& map, const things::ThingDb& things,
                       std::uint32_t gameFlags = GameFlag::Network | GameFlag::Arena, const things::GameData* gameData = nullptr,
                       const things::ModifierDb* modifiers = nullptr, const things::MonsterDb* monsterDb = nullptr,
                       std::int32_t nextScriptId = kFirstScriptId, std::uint32_t frame = 0, std::vector<std::uint32_t> reserved = {},
-                      bool savedCopy = false);
+                      bool savedCopy = false, const things::ModSoundBank* modSounds = nullptr);
     /// noxcpp's map editor session (server/edit_session.hpp; never in a game the exe could host):
     /// objects added to the running world exactly as the map load reads and places them (each
     /// record's object, its inventory, a client-only one not placed, a door's wall), from a
@@ -2385,6 +2396,11 @@ public:
     ServerObject* byExtent(MapNumber) = delete;
     ServerObject* byExtent(NetCode) = delete;
     ServerObject* byExtent(GroupMember) = delete;
+    /// (noxcpp, OB-443) A thing a stored link made for it (a spell's charge, a level-up's glow),
+    /// only while it's still one of type `type` lying in the world: not held, not deleted. A link kept
+    /// past its thing's end names whatever took the extent next (a thing a player holds, say), which
+    /// must never be deleted or moved for it.
+    ServerObject* storedLoose(ObjectKey extent, std::string_view type);
     /// One the last sweep deleted, kept till the next sweep frees it (the exe's deleted list),
     /// if any.
     ServerObject* dying(std::uint32_t extent);
@@ -2501,6 +2517,9 @@ public:
     }
     /// The frame's sounds (sound.hpp), sent and cleared after each frame.
     std::vector<SoundEvent>& sounds() noexcept { return sounds_; }
+    /// (noxcpp) The frame's sounds of the game's mod's own (modSounds: sound.hpp), apart from the
+    /// game's so they take none of its list's room; sent and cleared with them.
+    std::vector<SoundEvent>& modSoundEvents() noexcept { return modSoundEvents_; }
     /// The map's polygons, index 1 first (the map's Polygons section).
     std::vector<MapPolygon>& polygons() noexcept { return polygons_; }
     /// The polygon (x, y) is in (polygonIsPlayerInPolygon): `current` first, then
@@ -2693,6 +2712,7 @@ private:
     std::vector<ServerWaypoint> waypoints_;
     std::vector<MapPolygon> polygons_;
     std::vector<SoundEvent> sounds_;
+    std::vector<SoundEvent> modSoundEvents_;
     std::uint32_t polygonRay_ = 0; ///< the point-in-polygon ray's end, by its bit 2
     std::vector<ServerGroup> groups_;
     /// The floor: 128 x 128 cells of 46, each two tiles (the odd and

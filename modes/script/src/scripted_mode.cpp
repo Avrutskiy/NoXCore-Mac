@@ -233,6 +233,24 @@ struct ScriptedMode::Impl {
     std::uint16_t nextDecalId = 1;
     std::vector<std::string> errors;
     std::map<std::string, std::chrono::steady_clock::time_point> lastLogged;
+    /// The errors as they were logged (a line again within 5 s left out), the server script's and
+    /// the players' UIs' (kFailed), each with its number (1 on) for "mode errors N": the newest
+    /// kJournal kept.
+    struct Logged {
+        std::uint32_t serial = 0;
+        bool ui = false;
+        std::string text;
+    };
+    std::deque<Logged> logged;
+    std::uint32_t loggedSerial = 0;
+    static constexpr std::size_t kJournal = 50;
+    void journal(std::string text, bool fromUi)
+    {
+        if (logged.size() >= kJournal) {
+            logged.pop_front();
+        }
+        logged.push_back({++loggedSerial, fromUi, std::move(text)});
+    }
     std::unique_ptr<server::ModeHooks> engineHooks; ///< (installed on the server while attached)
     bool installEngineHooks = true;                  ///< (false: an owning native mode forwards)
     std::optional<bool> f32Chop;                     ///< (nox.f32's rounding set by the owner; none: the host's)
@@ -362,6 +380,7 @@ struct ScriptedMode::Impl {
         if (at == std::chrono::steady_clock::time_point{} || now - at > std::chrono::seconds(5)) {
             at = now;
             log("script error: " + e);
+            journal(e, false);
         }
         if (errors.size() >= 50) {
             errors.erase(errors.begin());
@@ -474,7 +493,7 @@ struct ScriptedMode::Impl {
     void clientReady(std::uint8_t peer);
     void onUiMessage(std::uint8_t peer, std::span<const std::uint8_t> m);
     /// A mod ability's use from `peer` (kUseAbility's payload): checked, asked of onModAbility.
-    void useAbility(std::uint8_t peer, std::span<const std::uint8_t> payload);
+    void useAbility(std::uint8_t peer, std::span<const std::uint8_t> payload, bool byId);
     /// onModAbility's "end" for `peer`'s held `def` (its hold ran out, or its player left play).
     void abilityEnded(std::uint8_t peer, int def);
     /// The UI's source to each player due it, a few blocks a frame.
@@ -539,11 +558,12 @@ struct ScriptedMode::Impl {
     }
     /// Whether `peer` takes this UI: it named what the UI needs, and for a UI of API 3 its client
     /// is at uimsg::kUiApi3Level or above, for API 4 at kUiApi4Level, for API 5 at kUiApi5Level,
-    /// for API 6 at kUiApi6Level (asked each time: a slot may change hands).
+    /// for API 6 at kUiApi6Level, for API 7 at kUiApi7Level (asked each time: a slot may change hands).
     bool uiReaches(std::uint8_t peer) const
     {
         const int api = package->manifest.uiApi;
-        const std::uint16_t level = api >= 6   ? uimsg::kUiApi6Level
+        const std::uint16_t level = api >= 7   ? uimsg::kUiApi7Level
+                                    : api >= 6 ? uimsg::kUiApi6Level
                                     : api >= 5 ? uimsg::kUiApi5Level
                                     : api >= 4 ? uimsg::kUiApi4Level
                                                : uimsg::kUiApi3Level;
@@ -1005,6 +1025,16 @@ void refuseInsideAsked(lua_State* L, const char* what)
 void report(lua_State* L, std::string line)
 {
     implOf(L).report(std::move(line));
+}
+
+std::optional<std::uint16_t> imageAsset(lua_State* L, std::string_view name)
+{
+    const Impl& impl = implOf(L);
+    const auto it = std::ranges::lower_bound(impl.assetNames, name);
+    if (it == impl.assetNames.end() || *it != name) {
+        return std::nullopt;
+    }
+    return static_cast<std::uint16_t>(it - impl.assetNames.begin());
 }
 
 bool beginHook(lua_State* L, const char* name)
@@ -4373,8 +4403,8 @@ void Impl::resendUi()
 void Impl::onUiMessage(std::uint8_t peer, std::span<const std::uint8_t> m)
 {
     const auto p = uimsg::parse(m);
-    if (p && p->first == uimsg::kUseAbility) {
-        useAbility(peer, p->second); // (any mode's player with a strip: a UI or none)
+    if (p && (p->first == uimsg::kUseAbility || p->first == uimsg::kUseAbilityId)) {
+        useAbility(peer, p->second, p->first == uimsg::kUseAbilityId); // (any mode's player with a strip: a UI or none)
         return;
     }
     const auto u = ui.find(peer);
@@ -4419,6 +4449,7 @@ void Impl::onUiMessage(std::uint8_t peer, std::span<const std::uint8_t> m)
         const std::string why = r.str();
         if (!std::exchange(u->second.failedLogged, true)) {
             log("a player's UI stopped: " + why.substr(0, 200)); // (once: a client can send it again and again)
+            journal(why.substr(0, 200), true);
         }
         u->second.ready = false;
         u->second.views = false;
@@ -4428,20 +4459,32 @@ void Impl::onUiMessage(std::uint8_t peer, std::span<const std::uint8_t> m)
     }
 }
 
-void Impl::useAbility(std::uint8_t peer, std::span<const std::uint8_t> payload)
+void Impl::useAbility(std::uint8_t peer, std::span<const std::uint8_t> payload, bool byId)
 {
-    // A mod ability's use (ui_proto.hpp's kUseAbility): only from a player sent a strip; checked
+    // A mod ability's use (ui_proto.hpp's kUseAbility; kUseAbilityId from a client of client level
+    // 18, by its id: the book's or the quickbar's): only from a player sent a strip; checked
     // here (granted, the rate, its cooldown, a release of what's held), then the player (in play,
     // alive; a press not while busy), then asked of the mode, whose false refuses a press.
     if (!host || !ModAbilities::reaches(*host, peer)) {
         return;
     }
-    const auto use = uimsg::decodeAbilityUse(payload);
-    if (!use) {
-        return;
-    }
     server::World& world = host->server().world();
-    const auto asked = parts.abilities.heard(peer, *use, world.frameNow);
+    std::optional<ModAbilities::Asked> asked;
+    std::uint16_t x = 0, y = 0;
+    if (byId) {
+        if (host->clientLevel(peer) < uimsg::kModAbilityLevel) {
+            return;
+        }
+        if (const auto use = uimsg::decodeAbilityUseId(payload)) {
+            asked = parts.abilities.heard(peer, *use, world.frameNow);
+            x = use->x;
+            y = use->y;
+        }
+    } else if (const auto use = uimsg::decodeAbilityUse(payload)) {
+        asked = parts.abilities.heard(peer, *use, world.frameNow);
+        x = use->x;
+        y = use->y;
+    }
     if (!asked) {
         return;
     }
@@ -4467,8 +4510,8 @@ void Impl::useAbility(std::uint8_t peer, std::span<const std::uint8_t> payload)
         lua_pushnumber(L, unit->extent);
         lua_pushlstring(L, id.data(), id.size());
         // (A client's point kept to the map: a spoofed one never reaches the toolbox's checks.)
-        lua_pushnumber(L, std::min<int>(use->x, kMapExtent));
-        lua_pushnumber(L, std::min<int>(use->y, kMapExtent));
+        lua_pushnumber(L, std::min<int>(x, kMapExtent));
+        lua_pushnumber(L, std::min<int>(y, kMapExtent));
         lua_pushstring(L, asked->release ? "release" : "press");
         if (finish("onModAbility", 5, 1)) {
             allowed = !(lua_isboolean(L, -1) && !lua_toboolean(L, -1));
@@ -4845,6 +4888,7 @@ void Impl::onLeave(std::uint8_t peer)
     parts.drawScales.left(peer);
     parts.abilities.left(peer);
     parts.texts.left(peer);
+    parts.fx.left(peer);
     if (has.onLeave && begin("onLeave")) {
         pushPlayer(vm->thread(), peer);
         finish("onLeave", 1, 0);
@@ -4950,6 +4994,7 @@ public:
         impl_.parts.leaps.reset(nullptr); // (forgotten: the new World has no busy units, nothing else was changed)
         impl_.parts.spins.reset();        // (a map's things are new: their clients' spins go with them)
         impl_.parts.anims.reset();        // (and their animations)
+        impl_.parts.fx.clear(impl_.host); // (a map's effects are its own: every client told any told so)
         if (impl_.has.mapLoaded) {
             impl_.guarded("mapLoaded", [&] {
                 if (impl_.begin("mapLoaded")) {
@@ -5393,10 +5438,7 @@ fs::path ScriptedMode::configure(server::GameHost::Options& o)
     // A NoX Core-only mod (mode.json's "stockClients": false): stock GAME.EXE players held out, told why and put out by the host; the script never hears
     // of them.
     if (impl.package->manifest.refuseStock) {
-        o.stockRefusal = server::GameHost::Options::StockRefusal{
-            "This game is a NoX Core mod (" + impl.package->manifest.info.name +
-                "). Get the free NoX Core client from noxhub.net and join again.",
-            15000};
+        o.stockRefusal = server::GameHost::Options::StockRefusal{server::stockRefusalNotice(), 15000};
     }
     // A mod that needs a newer NoX Core (mode.json's "minClientLevel"): an older one refused at its
     // join with the too-old notice, as the host's own --min-client-level (the higher of the two).
@@ -5458,6 +5500,7 @@ fs::path ScriptedMode::configure(server::GameHost::Options& o)
         impl.parts.weather.ready(h, peer); // (its join, or a map's load: its weather again, when the mode has any)
         cameraReady(h, peer);              // (one nox.observe holds: unseen again after the ready's invulnerability)
         impl.parts.texts.ready(h, peer);   // (nox.setText's set, its first ready: before playerReady's own)
+        impl.parts.fx.ready(peer);         // (client level 17: the map's live effects it hasn't been told, at the flush)
         // A mode's book (configure's bookIsTheMod, World::modeOwnsBook): its NoX Core client told
         // (kBook: a client of level 2 or above that named ModeUi), before the script's playerReady
         // grants. In a quest: not told (a quest's book lists only what was granted anyway).
@@ -5568,7 +5611,7 @@ void ScriptedMode::tick(server::GameHost& host, std::uint32_t)
         for (const auto& [peer, def] : impl.parts.abilities.step(inPlay)) {
             impl.guarded("onModAbility", [&] { impl.abilityEnded(peer, def); });
         }
-        impl.parts.abilities.flush(host);
+        impl.parts.abilities.flush(host, impl.package->manifest.info.id);
     }
     if (impl.parts.spins.active()) {
         impl.parts.spins.step(host); // (the spins under way told to clients that came to know their things)
@@ -5585,6 +5628,9 @@ void ScriptedMode::tick(server::GameHost& host, std::uint32_t)
     }
     if (impl.parts.drawScales.owing()) {
         impl.parts.drawScales.flush(host); // (draw scales that waited for room)
+    }
+    if (impl.parts.fx.owed()) {
+        impl.parts.fx.flush(host); // (the effects a client that came since hasn't been told)
     }
     // Between games (nobody in), a changed script reloads by itself: looked at every 60 frames.
     if (++impl.sinceCheck >= 60) {
@@ -5629,6 +5675,7 @@ void ScriptedMode::detach(server::GameHost& host)
     parts.abilities.reset();
     parts.spins.reset();
     parts.anims.reset();
+    parts.fx.reset(&host); // (every client told any told none)
     releaseCameras(host); // (nox.observe's and nox.camera's holds let go: each player left watching, free to join)
     host.server().world().modeBusy.clear();
     impl_->characterNotes.clear(); // (a game hosted again sends each player's line afresh)
@@ -5685,6 +5732,23 @@ bool ScriptedMode::reloadUnguarded(bool keepState, std::string& error)
 std::optional<std::vector<std::string>> ScriptedMode::console(server::GameHost&, std::string_view line)
 {
     Impl& impl = *impl_;
+    if (line == "mode errors" || line.starts_with("mode errors ")) {
+        // The errors logged since number N ("mode errors N"; none: all kept): a first line "errors
+        // <the newest's number>", then one a line, "<number> server|ui <text>" (the map editor's Play
+        // Mod polls it for its Problems list).
+        std::uint32_t since = 0;
+        if (line.size() > 12) {
+            const std::string n(line.substr(12));
+            since = static_cast<std::uint32_t>(std::strtoul(n.c_str(), nullptr, 10));
+        }
+        std::vector<std::string> out{"errors " + std::to_string(impl.loggedSerial)};
+        for (const auto& e : impl.logged) {
+            if (e.serial > since) {
+                out.push_back(std::to_string(e.serial) + (e.ui ? " ui " : " server ") + e.text);
+            }
+        }
+        return out;
+    }
     if (line == "mode reload" || line == "mode reload keep") {
         std::string error;
         if (reload(line.ends_with("keep"), error)) {

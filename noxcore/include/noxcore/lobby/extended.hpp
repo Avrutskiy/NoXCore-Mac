@@ -189,7 +189,32 @@ struct ClientSecret {
 ///      a game whose mod ships thing.bin, modifier.bin or gamedata.bin, or an override of one (server/mode_data.hpp), sends
 ///      them before the first map, and the client reads them for that game alone; such a game
 ///      lets in no NoX Core client below 16 (the too-old notice) and no stock client
-inline constexpr std::uint16_t kClientLevel = 16;
+///  17  UI API 7 (mode.json's "uiApi": 7: nox.hotkey and nox.hotkeyName, a UI's global hotkeys), a UI
+///      of it sent only to a client of level 17 or above that named ModeUi and ModeUi2 (ui_proto.hpp's
+///      kUiApi7Level), any other gets the views as text; and a script mode's client-side effects
+///      (nox.particles, nox.light: MSG_NOXCPP_MODEUI's kFxEmitter, kFxStop, kFxLight, kFxLightOff,
+///      particle emitters and lights the client runs and draws), sent only to a client of level 17 or
+///      above that named ModeUi (ui_proto.hpp's kFxLevel); any other is sent nothing and sees none
+///  18  a script mode's abilities in the spell book's mod tab and on the quickbar (up to 24 a
+///      player: MSG_NOXCPP_MODEUI's kAbilitySet, kAbilityGone, kModCharacter, and kUseAbilityId
+///      back; ui_proto.hpp's kModAbilityLevel; a client below it keeps the 4-button strip); and a
+///      mod's own pictures (its video.bag and video.idx, numbered after the game's: kModArtLevel)
+///      and its texts for new things (strings.patch), sent with its game data (MSG_NOXCPP_GAMEDATA)
+///      before the first map; a game that has them lets in no NoX Core client below 18 and no
+///      stock client
+///  19  a mod's own sounds (its data\sounds\ WAVs as one file, MSG_NOXCPP_GAMEDATA's kind 13, played
+///      by MSG_NOXCPP_GAMEDATA's kSound: soundset.patch, thing.patch and the scripts name them
+///      mod:<name>) and its per-language texts (strings.<language>.patch: the client's language's
+///      sent as kind 14, over strings.patch's), with its game data before the first map
+///      (kModSoundLevel); a game that has them lets in no NoX Core client below 19 and no stock
+///      client
+inline constexpr std::uint16_t kClientLevel = 19;
+/// The client level that reads a mod's own sounds and per-language texts with its game data
+/// (kClientLevel's list, 19): a game that has them lets in none below it.
+inline constexpr std::uint16_t kModSoundLevel = 19;
+/// The client level that reads a mod's own pictures and texts with its game data (kClientLevel's
+/// list, 18): a game that has them lets in none below it.
+inline constexpr std::uint16_t kModArtLevel = 18;
 /// The client level that reads a mod's own game data files (kClientLevel's list, 16): a game
 /// that has them lets in none below it.
 inline constexpr std::uint16_t kGameDataLevel = 16;

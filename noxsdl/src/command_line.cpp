@@ -93,6 +93,31 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
             (a == "--fake-xwis-games" ? opts.fakeXwisGames : opts.fakeWolConnecting) = true;
             continue;
         }
+        // (noxcpp) Replays (replay_view.hpp): --replay FILE played; --replays, the menus' Replays
+        // screen; --replay-seek S, --replay-speed X and --replay-hide-chat for --replay's (tests);
+        // --record, Record Games for this run. (Out of the chain below: it's as deep as it goes.)
+        if (a == "--replay" || a == "--replays" || a == "--replay-seek" || a == "--replay-speed" || a == "--replay-hide-chat" ||
+            a == "--record") {
+            if (a == "--replay") {
+                opts.replay = next();
+            } else if (a == "--replays") {
+                opts.openReplays = true;
+            } else if (a == "--replay-seek") {
+                opts.replaySeekMs = static_cast<std::uint32_t>(std::max(0.0f, std::strtof(next(), nullptr)) * 1000);
+            } else if (a == "--replay-speed") {
+                const float x = std::strtof(next(), nullptr);
+                int index = 0;
+                while (index + 1 < static_cast<int>(ReplayClock::kSpeeds.size()) && ReplayClock::kSpeeds[static_cast<std::size_t>(index)] < x) {
+                    ++index;
+                }
+                opts.replaySpeed = index;
+            } else if (a == "--replay-hide-chat") {
+                opts.replayChatHidden = true;
+            } else {
+                app.recordRun = true;
+            }
+            continue;
+        }
         if (a == "--host-coop-campaign") {
             // Tests: --host-coop with mod ID's campaign (its row's Campaign choice), from its first map.
             hosting().solo = true;
@@ -168,6 +193,7 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
             opts.mapGiven = true;
         } else if (a == "--browse") {
             opts.browse = true;
+
         } else if (a == "--map-editor") {
             // The map editor straight away (no menus), with a map if one follows.
             app.editorDirect = true;
@@ -209,9 +235,14 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
         } else if (a == "--session-editor") {
             // (Tests) a joining noxsdl client opens the session's editor as soon as it's greeted.
             app.sessionEditorAuto = true;
-        } else if (a == "--pending-view") {
-            // A map editor session's pending edits in the game for this run: shaded, final or hidden.
-            opts.pendingViewArg = nox::mapedit::parsePendingView(next());
+        } else if (a == "--pending-view" || a == "--accessibility") {
+            // (one branch: the chain is as deep as the compiler takes)
+            if (a == "--accessibility") {
+                opts.accessibility = next(); // ((noxcpp) tests: this run's accessibility options)
+            } else {
+                // A map editor session's pending edits in the game for this run: shaded, final or hidden.
+                opts.pendingViewArg = nox::mapedit::parsePendingView(next());
+            }
         } else if (a == "--private-test") {
             // A map editor session's private local test (the session's editor starts it with
             // --host): unlisted, no router port asked for, on the loopback alone.
@@ -327,10 +358,14 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
         } else if (a == "--gpu-driver") {
             opts.useGpu = true;
             opts.gpuDriver = next();
-        } else if (a == "--open-inventory" || a == "--open-controller") {
+        } else if (a == "--open-inventory" || a == "--open-controller" || a == "--open-options") {
             // (one branch: the chain is as deep as the compiler takes; --open-controller: (noxcpp) the
-            // Controller screen once in the game)
-            (a == "--open-inventory" ? app.openInventory : app.openController) = true;
+            // Controller screen once in the game; --open-options N: (noxcpp) Options on page N)
+            if (a == "--open-options") {
+                app.openOptionsPage = std::atoi(next());
+            } else {
+                (a == "--open-inventory" ? app.openInventory : app.openController) = true;
+            }
         } else if (a == "--open-book") {
             // the book once in the game; with a number, turned to that entry's page
             app.openBook = i + 1 < argc && std::isdigit(static_cast<unsigned char>(argv[i + 1][0]))

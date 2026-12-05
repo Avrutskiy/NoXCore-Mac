@@ -34,10 +34,13 @@ add_library(noxcore
     src/client/navigation.cpp
     src/client/sight.cpp
     src/client/character_notes.cpp
+    src/client/mod_bars.cpp
     src/client/solo_menu.cpp
     src/client/solo_saves.cpp
     src/client/spell_bars.cpp
     src/client/world.cpp
+    src/client/replay_file.cpp
+    src/client/replay_player.cpp
     src/config/nox_config.cpp
     src/crypto/blowfish.cpp
     src/crypto/blowfish_tables.cpp
@@ -106,6 +109,7 @@ add_library(noxcore
     src/net/update_stream.cpp
     src/player/player_file.cpp
     src/player/character_store.cpp
+    src/player/save_backups.cpp
     src/player/sections.cpp
     src/gui/window_file.cpp
     src/lobby/extended.cpp
@@ -173,6 +177,7 @@ add_library(noxcore
     src/server/update_writer.cpp
     src/server/world.cpp
     src/server/xfer.cpp
+    src/strings/csf_fallback.cpp
     src/strings/csf_language.cpp
     src/strings/l10n.cpp
     src/strings/string_table.cpp
@@ -180,6 +185,7 @@ add_library(noxcore
     src/things/draw.cpp
     src/things/field_guide.cpp
     src/things/game_data.cpp
+    src/things/mod_sounds.cpp
     src/things/modifier.cpp
     src/things/monster_db.cpp
     src/things/object_class.cpp
@@ -192,6 +198,9 @@ add_library(noxcore
     src/video/sprite_encode.cpp
     src/video/tile_edges.cpp
     src/video/video_bag.cpp
+    src/update/http.cpp
+    src/update/install.cpp
+    src/update/update.cpp
     src/util/rounding.cpp
     src/video/video_bag_writer.cpp
     src/video/vqa.cpp
@@ -224,8 +233,16 @@ target_link_libraries(noxcore PRIVATE nox_warnings libzstd_static)
 target_include_directories(noxcore PRIVATE "${zstd_SOURCE_DIR}/lib")
 target_include_directories(noxcore SYSTEM PRIVATE "${dr_mp3_SOURCE_DIR}")
 target_include_directories(noxcore SYSTEM PRIVATE "${bcdec_SOURCE_DIR}")
+# miniz's reading half (update/install.cpp), built here as C with its own defaults.
+add_library(nox_miniz STATIC "${miniz_SOURCE_DIR}/miniz.c")
+target_include_directories(nox_miniz SYSTEM PUBLIC "${miniz_SOURCE_DIR}")
+target_compile_definitions(nox_miniz PUBLIC MINIZ_NO_STDIO MINIZ_NO_TIME MINIZ_NO_ARCHIVE_WRITING_APIS MINIZ_NO_DEFLATE_APIS
+                                             MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+target_link_libraries(noxcore PRIVATE nox_miniz)
 if(WIN32)
-    target_link_libraries(noxcore PUBLIC ws2_32)
+    target_link_libraries(noxcore PUBLIC ws2_32 winhttp)
+else()
+    target_link_libraries(noxcore PRIVATE ${CMAKE_DL_LIBS}) # (update/http.cpp: libcurl loaded when it's there)
 endif()
 # The server's floats round as the game's x87 (util/x87.hpp: the thread's rounding towards zero
 # for its figuring): no fused multiply-adds, whose single rounding the game's never had. MSVC

@@ -29,6 +29,11 @@ struct StartOptions {
     bool haveAt = false;   ///< --at X Y gave the viewer's camera
     bool mapGiven = false; ///< --map given (else the menus)
     bool browse = false;   ///< --browse: the menus' game list straight away
+    std::filesystem::path replay;              ///< (noxcpp) --replay FILE: that replay played (the menus behind it)
+    bool openReplays = false;                  ///< --replays: the menus' Replays screen straight away (tests)
+    std::optional<std::uint32_t> replaySeekMs; ///< --replay-seek S: --replay's, S seconds in (tests)
+    std::optional<int> replaySpeed;            ///< --replay-speed 0.25|0.5|1|2|4|8
+    bool replayChatHidden = false;             ///< --replay-hide-chat (tests)
     bool fakeWolChat = false; ///< --fake-wol-chat (tests): the Westwood Online chat lobby made up, no XWIS
     bool fakeXwisGames = false; ///< --fake-xwis-games (tests): Westwood Online's game list, made-up XWIS games
     bool fakeWolConnecting = false; ///< --fake-wol-connecting (tests): the login's Connecting... dialog
@@ -68,6 +73,9 @@ struct StartOptions {
     std::optional<HostSettings> hostSettings; ///< --host MAP: host a game here and join it
     int hostBots = 0;                         ///< --host-bots N: bots in it (the Bots tab's), the classes in turn
     std::optional<nox::mapedit::PendingView> pendingViewArg; ///< --pending-view
+    /// --accessibility "InterfaceSize=125,TextSize=200,ColourBlind=1,Subtitles=1": (noxcpp) this run's
+    /// accessibility options over noxcore.cfg's (tests; accessibility.hpp's names).
+    std::optional<std::string> accessibility;
 };
 
 /// Reads the command line (argv[1] on), and the account: --account, else the saved online login.

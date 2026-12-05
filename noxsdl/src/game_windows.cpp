@@ -2,6 +2,7 @@
 // chat, the in-game menu, the host's Server Settings, the message of the day, the lag window, the
 // scoreboard, the map vote, the modes' own UIs (mode_ui.hpp), the map download.
 #include "app.hpp"
+#include "mode_ui.hpp"
 
 #include <string>
 #include <vector>
@@ -211,7 +212,23 @@ void makeGameWindows(App* app, const gui::Resources& res)
     };
     optionCallbacks.onInputConfig = [app] {
         if (app->inputConfig && app->input) {
-            app->inputConfig->open(app->input->config());
+            // (noxcpp) With NoX Core's own key (the replay keep key) and the running mod's
+            // hotkeys (UI API 7), each in a section of their own.
+            std::vector<modkeys::Row> modRows;
+            modkeys::Row keep;
+            keep.setting = std::string(modkeys::kReplayKeepSetting);
+            keep.section = NOX_TR("input.noxcore_section", "NoX Core");
+            keep.title = NOX_TR("input.replay_keep", "Keep This Game's Replay");
+            if (const nox::config::KeyName* k = nox::config::findKey(app->replayKeepKey)) {
+                keep.key = k->code; // (one the game's rows hold shows empty: theirs)
+            }
+            modRows.push_back(std::move(keep));
+            if (app->live) {
+                for (const auto& [id, ui] : app->modeUis) {
+                    ui->hotkeyRows(*app, modRows);
+                }
+            }
+            app->inputConfig->open(app->input->config(), std::move(modRows));
         }
     };
     optionCallbacks.onController = [app] {
@@ -227,7 +244,26 @@ void makeGameWindows(App* app, const gui::Resources& res)
         if (app->input) {
             app->input->setConfig(c);
             saveSettings(*app);
+            for (auto& [id, ui] : app->modeUis) {
+                ui->keysChanged(*app); // (a key a mod's hotkey had may be the game's now)
+            }
         }
+    };
+    // (noxcpp) The keys the player gave a mod's hotkeys: noxcore.cfg's, in use with onSave's
+    // bindings, which comes next and gives the hotkeys their keys again.
+    inputCallbacks.onSaveModKeys = [app](const std::vector<std::pair<std::string, std::optional<std::uint32_t>>>& keys) {
+        for (const auto& [setting, code] : keys) {
+            const nox::config::KeyName* k = code ? nox::config::findKey(*code) : nullptr;
+            if (setting == modkeys::kReplayKeepSetting) {
+                app->replayKeepKey = k ? std::string(k->name) : std::string(modkeys::kNoKey); // ((noxcpp) noxcore.cfg's)
+                continue;
+            }
+            if (!modkeys::fromSettingName(setting)) {
+                continue; // (a server's mode id that names no setting: not kept)
+            }
+            app->modHotkeys[setting] = k ? std::string(k->name) : std::string(modkeys::kNoKey);
+        }
+        saveExtras(*app, currentExtras(*app));
     };
     inputCallbacks.onClose = [app] { openOptions(*app); };
     app->inputConfig = std::make_unique<InputConfigWindow>(res, gameDir, std::move(inputCallbacks));
@@ -243,6 +279,12 @@ void makeGameWindows(App* app, const gui::Resources& res)
     padCallbacks.onClose = [app] { openOptions(*app); };
     padCallbacks.padMode = [app] { return app->pads.padInUse(); };
     padCallbacks.onPadMode = [app](bool pad) { setInputMode(*app, pad); };
+    padCallbacks.titleFor = [app] {
+        if (!app->live || app->live->client().stage() != nox::client::HeadlessClient::Stage::InGame) {
+            return pad::TitleFor::NoGame;
+        }
+        return isWarrior(*app) ? pad::TitleFor::Warrior : pad::TitleFor::OtherClass;
+    };
     app->controllerWindow = std::make_unique<ControllerWindow>(res, gameDir / "window", app->pads, std::move(padCallbacks));
 
     // The console (F1), with the game's commands and noxsdl's debug switches.

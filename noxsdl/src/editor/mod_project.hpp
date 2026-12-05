@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace nox::modes {
@@ -46,7 +47,7 @@ struct ModManifest {
     bool generatedLevels = false;           ///< "levels": "generated" (else "mapFiles")
     std::string serverScript = "server/main.luau";
     std::string uiScript;                   ///< empty: none
-    int uiApi = 1;                          ///< the UI API it asks for (1 to 6)
+    int uiApi = 1;                          ///< the UI API it asks for (1 to 7)
     std::string looksLike;                  ///< "", "arena" or "ctf"
     /// "mapPrefix": 2-3 capital letters its generated maps' names start with ("DSC" -> "DSC_..."),
     /// "" none. (The form checks it: mapPrefixProblem.)
@@ -146,5 +147,48 @@ std::string freeCopyId(const std::filesystem::path& modsDir, const std::string& 
 /// mode (not `selfId`) calls its generated ones (its ownsMap, asked of "<prefix>_1").
 std::string mapPrefixProblem(std::string_view prefix, const std::filesystem::path& modsDir, const std::filesystem::path& self,
                              std::string_view selfId, const nox::modes::Registry& registry);
+
+/// A Play Mod test's error at run time (the running mode's "mode errors N"): the file and line its
+/// text names, where it names one.
+struct RuntimeProblem {
+    std::uint32_t serial = 0;
+    bool ui = false;      ///< a player's UI's (else the server script's)
+    std::string file;     ///< the project's path ("server/main.luau"; "": none named)
+    int line = 0;         ///< 1-based (0: none)
+    std::string message;  ///< as the mode logged it
+};
+/// "mode errors N"'s answer read: its first line "errors <newest>", then "<number> server|ui <text>"
+/// a line. The file and line come from the text's "<path>.luau:<line>:" (a UI's chunk, "ui (<id>)",
+/// is `uiScript`). None: not that answer.
+struct ModeErrors {
+    std::uint32_t newest = 0;
+    std::vector<RuntimeProblem> problems;
+};
+std::optional<ModeErrors> readModeErrors(const std::vector<std::string>& lines, std::string_view uiScript);
+
+/// Play Mod's errors at run time as the Problems list keeps them: "mode errors N" asked once a second
+/// while a test runs, one ask out at a time, each answer's new errors kept (a text once; the newest
+/// 50). A new test starts afresh: its numbers from the start, an ask of the last test's that is
+/// still out (its answer late, or never come: that test's host gone first) no longer waited for,
+/// and its answer, if it comes, let go.
+class RuntimeErrors {
+public:
+    /// A new test (Play Mod): nothing kept, nothing waited for.
+    void restart();
+    /// The ask due at `nowMs`: the line to send and the ticket its answer is handed back with; none
+    /// while one is out or within a second of the last.
+    std::optional<std::pair<std::string, std::uint32_t>> due(std::uint64_t nowMs);
+    /// The answer to ask `ticket` (readModeErrors' lines; `uiScript` the mod's UI script): its new
+    /// errors kept. An earlier test's is let go.
+    void answered(std::uint32_t ticket, const std::vector<std::string>& lines, std::string_view uiScript);
+    const std::vector<RuntimeProblem>& problems() const noexcept { return problems_; }
+
+private:
+    std::vector<RuntimeProblem> problems_;
+    std::uint32_t seen_ = 0;   ///< the newest number heard
+    std::uint32_t test_ = 0;   ///< (the test's: an ask's ticket)
+    bool asked_ = false;
+    std::uint64_t nextMs_ = 0;
+};
 
 } // namespace noxsdl::editor

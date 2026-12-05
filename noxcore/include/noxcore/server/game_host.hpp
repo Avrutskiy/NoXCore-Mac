@@ -240,6 +240,15 @@ struct MapRefused : std::runtime_error {
     std::uint32_t builtin = 0; ///< the builtin id that gave it away
 };
 
+/// What a stock GAME.EXE player is told when a game holds it out (Options::stockRefusal: a NoX
+/// Core-only mod, or one whose game data, pictures or texts a stock client can't show): the English
+/// line always, and when the host's language isn't English (and has the text), that language's as
+/// a second line (a newline between). Each line short enough for the stock client's
+/// message-of-the-day box and text line. The message of the day carries the first line alone (a
+/// stock client shows other alphabets garbled there); each line goes as a text line. (The owner's
+/// wording names the site, as the too-old NoX Core notice doesn't.)
+std::string stockRefusalNotice();
+
 // The hosted game. The owner feeds it datagrams (receive) and the time (tick) and sends what
 // takeOutgoing hands back; the rest is the host's windows and console reading or changing it.
 class GameHost {
@@ -328,12 +337,13 @@ public:
         /// shown). Never in the server info or the WOL record: stock lists see the flags as before.
         std::string modeName;
         /// noxcpp (a NoX Core-only mode's: mode.json's "stockClients": false): a stock client (one
-        /// that didn't identify itself) is let in only to read `notice` (as the message of the day
-        /// and a text line), held out of play as an observer (PlayerControl::heldOut), and put out
-        /// `holdMs` after its CLIENT_READY (120 s after its join if it never readies, or when it
-        /// leaves first). The extended reply says NoxCoreOnly. None: everyone plays.
+        /// that didn't identify itself) is let in only to read `notice` (its first line as the
+        /// message of the day, and a text line for each of its lines), held out of play as an observer
+        /// (PlayerControl::heldOut), and put out `holdMs` after its CLIENT_READY (120 s after its
+        /// join if it never readies, or when it leaves first). The extended reply says NoxCoreOnly.
+        /// None: everyone plays.
         struct StockRefusal {
-            std::string notice;
+            std::string notice; ///< (stockRefusalNotice()'s for every NoX Core-only game)
             std::uint32_t holdMs = 15000;
             std::uint32_t readyWithinMs = 120000; ///< (put out this long after its join, never ready)
         };
@@ -1403,12 +1413,15 @@ private:
     struct DataSender {
         /// The files still to go, in order (Options::modeData's own: the set is the game's to its end).
         std::vector<const things::DataFileBytes*> files;
+        std::vector<std::uint32_t> starts; ///< (client level 18: kWantFrom) where each one starts
         std::uint32_t offset = 0; ///< in the first of them
     };
     std::map<std::uint8_t, DataSender> dataSenders_; ///< by peer
     /// The join's kSet to an identified `peer` (before its USE_MAP), when the game has client files.
     void sendDataSet(std::uint8_t peer);
     void onNoxcppGameData(std::uint8_t peer, std::span<const std::uint8_t> m); ///< a client's kWant
+    /// (Client level 19) The mod's per-language text a client is sent (its language's); null: none.
+    const things::DataFileBytes* languageFileFor(std::uint8_t peer) const;
     /// The senders' chunks, each while its peer's queue has room (tick's).
     void dataSendFrame();
     void mapSendNextBlock(std::uint8_t peer, MapSender& s); ///< SrvNet_MapSendNextBlock

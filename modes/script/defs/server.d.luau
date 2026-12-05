@@ -16,6 +16,17 @@ type NoxModifier = { name: string, section: string, position: string, color: { r
 type NoxItemStats = { type: string, name: string?, durability: number, charges: number, damageMin: number?, damageCoefficient: number?, requiredStrength: number?, range: number?, damageType: string?, armor: number?, classes: { warrior: boolean, wizard: boolean, conjurer: boolean } }
 type NoxEvents = { death: number, destroyed: number, damage: number, damaged: number, drop: number, equip: number, use: number, pickup: number }
 type NoxWeather = { kind: string, strength: number?, wind: { angle: number?, speed: number? }?, fade: number? }
+-- A particle emitter (nox.particles): shape "point" | "ring" | "cone" | "line"; radius, length in world units;
+-- direction (degrees, 0 east, clockwise on the screen) and arc (degrees of spread: 360 all round, a cone's 30); count at
+-- once, rate a second, duration (s; 0 till stopped); life (s) and speed (world units a second) a number or { min, max };
+-- rise (upward speed), gravity (pulling down), z (its height); colour and endColour { r, g, b, a } (endColour: colour faded
+-- out), size and endSize (world units); look "glow" | "dot" | "puff" | "line", or image = a mod picture's name;
+-- additive; light = { colour = { r, g, b }, intensity = 1-63, reach = world units } lights its point while it makes them.
+type NoxParticles = { shape: string?, radius: number?, direction: number?, arc: number?, length: number?, count: number?, rate: number?, duration: number?, life: (number | { number })?, speed: (number | { number })?, rise: number?, gravity: number?, z: number?, colour: { number }?, endColour: { number }?, size: number?, endSize: number?, look: string?, image: string?, additive: boolean?, light: { colour: { number }?, intensity: number?, reach: number? }? }
+-- A light a script makes (nox.light): colour { r, g, b }, intensity 1-63 (20, as the game's lights), reach (world units:
+-- how far it lights; none: as far as the intensity takes it), duration (s; 0 till taken off), flicker, fade (out over its
+-- last second).
+type NoxLight = { colour: { number }?, intensity: number?, reach: number?, duration: number?, flicker: boolean?, fade: boolean? }
 type NoxGenerate ={ map: string, module: string?, fn: string?, params: any?, arena: { [string]: any }?, seed: number?, title: string?, ahead: boolean? }
 type NoxStore = {
     get: (key: string) -> (any, string?),
@@ -110,7 +121,7 @@ declare nox: {
     endSpellEffects: (id: number, mask: number) -> (),
     --- Marks the thing on (true) or off every player's minimap.
     minimap: (id: number, on: boolean?) -> (),
-    --- Plays a sound (its number or name) at the thing.
+    --- Plays a sound (its number or name) at the thing; a mod's own sound (its data\sounds folder's, client level 19) by "mod:<name>" ("mod:creatures/roar").
     sound: (id: number, sound: string | number) -> (),
     --- # Engine paths
     --- Gives health as the game heals (up to its most), its report with it.
@@ -256,8 +267,10 @@ declare nox: {
     playAnim: (unit: number, name: string, frames: number, opts: { weapon: string?, hold: (string | number)? }?) -> (),
     --- Defines (or changes) an ability the mode can grant: a button on a NoX Core client's strip beside the quickbar (client level 8); spec { title, icon (a mod asset's name, or a game icon's: "ABILITY_...", "SPELL_..."), cooldown (frames), target "point" | "none" | "hold", hold (a held one's most frames, 60) }.
     defineAbility: (id: string, spec: { title: string?, icon: string?, cooldown: number?, target: string?, hold: number? }) -> (),
-    --- Gives a player an ability: its button 1-4; nil when the strip's full or the player's client can't show one (stock, or a NoX Core client before level 8: nothing granted); onModAbility when it's used.
-    grantAbility: (unit: number, id: string) -> number?,
+    --- Gives a player an ability: its place, 1-4 its strip button; a NoX Core client of level 18 has 24 places, the rest in its spell book's mod tab, and every one can go on its quickbar (set, slot 1-5: where this one goes there when no slot holds it; slot nil: the set's first empty); nil when they're full or the player's client can't show one (stock, or a NoX Core client before level 8: nothing granted; before 18, 4 places); onModAbility when it's used.
+    grantAbility: (unit: number, id: string, set: number?, slot: number?) -> number?,
+    --- Tells a player's NoX Core client (level 18) whether its character is the mod's own (one the mod keeps for itself, such as its own heroes): only then does the client keep where the mod's abilities sit on its quickbar between games (else the mode puts them there each game: nox.grantAbility's set and slot). Whether it was told (false: an older or stock client).
+    modCharacter: (unit: number, own: boolean) -> boolean,
     --- Takes an ability from a player; whether it had it.
     revokeAbility: (unit: number, id: string) -> boolean,
     --- The frames till a player's ability can be used again (0: ready, or not granted); a warrior's stock one by its name ("BerserkerCharge", "WarCry", "Harpoon", "TreadLightly", "EyeOfTheWolf") too.
@@ -383,7 +396,7 @@ declare nox: {
     removeTeam: (team: number) -> (),
     --- The host's team options as they stand (gameplay flags 1, 2, 4); mode.json's "gameplay" pins them.
     gameplay: () -> { teamDamage: boolean, autoAssign: boolean, teamPlay: boolean },
-    --- Plays a sound (its number 0-1023 or name) at a point, from no thing.
+    --- Plays a sound (its number 0-1023 or name) at a point, from no thing; a mod's own sound by "mod:<name>".
     soundAt: (x: number, y: number, sound: string | number) -> (),
     --- # Streams and maths
     --- The mode's own random stream: 0-1 with no arguments, 1-n with one, lo-hi with two.
@@ -480,6 +493,17 @@ declare nox: {
     --- # Weather
     --- NoX Core players' weather (peer nil: everyone, and who comes later); wind.angle in degrees clockwise on screen, 0 blowing toward the top; strength, wind.speed 0-1; fade in frames.
     weather: (peer: number?, weather: NoxWeather) -> (),
+    --- # Client effects (client level 17)
+    --- A particle emitter NoX Core clients of level 17 run and draw at (x, y), or riding on the thing `x` names (y nil); the map's own (gone at its load); its id, nil past 64 a map. Nothing in the game changes; other clients see none.
+    particles: (spec: NoxParticles, x: number, y: number?) -> number?,
+    --- An emitter (nox.particles' id) makes no more; now = true: its particles gone too.
+    stopParticles: (id: number, now: boolean?) -> (),
+    --- A light NoX Core clients of level 17 add to the game's at (x, y), or on the thing `x` names (y nil); the map's own; its id, nil past 64 a map.
+    light: (spec: NoxLight, x: number, y: number?) -> number?,
+    --- A light (nox.light's id) gone.
+    removeLight: (id: number) -> (),
+    --- Every emitter and light of the map gone.
+    clearEffects: () -> (),
     --- # Storage
     --- The mod's own key-value store on the host (nil when this host keeps none).
     store: NoxStore?,

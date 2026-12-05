@@ -12,6 +12,7 @@
 #include "text_fit.hpp"
 #include "wol_screens.hpp"
 
+#include "noxcore/client/mod_bars.hpp"
 #include "noxcore/client/solo_menu.hpp"
 #include "noxcore/client/spell_bars.hpp"
 #include "noxcore/client/text_fields.hpp"
@@ -42,6 +43,8 @@ namespace {
 // MainMenu.wnd
 constexpr std::int32_t kMainTop = 110, kMainBottom = 120;
 constexpr std::int32_t kSolo = 111, kMultiplay = 112, kSoloQuest = 131, kIntro = 121, kCredits = 122;
+// (noxcpp) The main menu's Replays (menus_replays.cpp's; no game window file uses the id).
+constexpr std::int32_t kReplaysButton = 4296;
 // ArnaMain.wnd
 constexpr std::int32_t kOnlineTop = 410, kOnlineBottom = 420, kWestwoodOnline = 411, kNetwork = 421;
 // OptsBack.wnd
@@ -61,7 +64,7 @@ constexpr std::int32_t kCharNew = 501, kCharLoad = 502, kCharDelete = 503, kChar
 // (noxcpp) The network character screen's added windows (character_labels.hpp): the selected
 // character's places, above the lists where the game's layout is empty; the switch, under the
 // buttons. None of the game's window files use these ids.
-constexpr std::int32_t kCharPlaces = 4291, kCharSwitch = 4292;
+constexpr std::int32_t kCharPlaces = 4291, kCharSwitch = 4292, kCharRestore = 4294; // (4294: menus_restore.cpp's)
 // (noxcpp) The game list's window for the game controller's focus (padGameList).
 constexpr std::int32_t kPadGameList = 4293;
 constexpr SDL_Rect kCharPlacesRect{108, 92, 400, 14}, kCharSwitchRect{140, 399, 336, 15};
@@ -434,11 +437,15 @@ void Menus::enter(State s)
         }
     };
     switch (s) {
-    case State::MainMenu:
-        // game_showMainMenu: the top half from 270 above, the bottom half from 510 down.
-        screen_ = gui_.load(windowDir_ / "MainMenu.wnd", [this](gui::Window&, int message, gui::Window& from) {
+    case State::MainMenu: {
+        // game_showMainMenu: the top half from 270 above, the bottom half from 510 down. (noxcpp:
+        // "Replays" in the bottom half, under its buttons: menus_replays.cpp.)
+        nox::gui::WindowDef def = nox::gui::loadWindowFile(windowDir_ / "MainMenu.wnd");
+        addReplaysButton(def);
+        screen_ = gui_.load(def, [this](gui::Window&, int message, gui::Window& from) {
             return shellSound(message) && message == gui::Clicked && onMainMenu(from);
         });
+        drawReplaysButton();
         slide(kMainTop, {0, -270}, {0, 20}, {0, -40});
         slide(kMainBottom, {0, 510}, {0, -20}, {0, 40});
         if (gui::Window* modes = screen_->find(kSoloQuest)) {
@@ -448,6 +455,7 @@ void Menus::enter(State s)
         }
         optsBack_->show(true);
         break;
+    }
     case State::Options:
         // game_showOptions: no screen of the menus' own; the Options window slides in from 480
         // above over the background, the bar's Back reads "Back" and its Options is greyed.
@@ -484,6 +492,7 @@ void Menus::enter(State s)
                 add(kCharSwitch, kCharSwitchRect, true);
             }
         }
+        addRestoreButton(def, !solo_ && charTarget_.any); // (noxcpp: the save's copies: menus_restore.cpp)
         screen_ = gui_.load(def, [this](gui::Window&, int message, gui::Window& from) {
             if (message == gui::PadScrolled) {
                 // (noxcpp) The game controller scrolled the lists' line into view: the three together.
@@ -500,6 +509,7 @@ void Menus::enter(State s)
         if (!solo_) {
             drawCharacterExtras();
         }
+        drawRestoreButton();
         slides_.push_back(gui_.slideIn(screen_, {0, -440}, {0, 20}, {0, -40}));
         if (gui::Window* lists = screen_->find(kCharLists)) {
             lists->proc = screen_->proc; // wndSetProc: the lists' clicks reach the screen
@@ -531,7 +541,8 @@ void Menus::enter(State s)
             loadCharacters();
             fillCharacterList();
         }
-        // Back from Options: the character picked as it was (the game's picks the first again).
+        // Back from Options (or the restore screen): the character picked as it was (the game's picks
+        // the first again).
         if (const auto kept = kept_.take<optionstrip::SelCharKept>()) {
             for (const auto& k : kept->lists) {
                 if (gui::Window* list = screen_->find(k.id)) {
@@ -720,6 +731,12 @@ void Menus::enter(State s)
     case State::Chat:
         setupChat(); // (menus_wolchat.cpp)
         break;
+    case State::Restore:
+        enterRestore(); // (noxcpp: menus_restore.cpp)
+        break;
+    case State::Replays:
+        enterReplays(); // (noxcpp: menus_replays.cpp)
+        break;
     }
 }
 
@@ -778,6 +795,9 @@ void Menus::back()
         }
         return;
     }
+    if (stack_.back() == State::Restore && restoreReturn_) {
+        kept_.keep(*std::exchange(restoreReturn_, std::nullopt)); // (the character screen as it was left)
+    }
     if (stack_.back() == State::Chat) {
         // The chat's Back and Escape (the chat window's 0x772): logged off (state 9's
         // RequestLogout), back to the login.
@@ -821,6 +841,10 @@ bool Menus::onMainMenu(gui::Window& from)
     }
     if (from.id == kCredits) {
         onCredits();
+        return true;
+    }
+    if (from.id == kReplaysButton) {
+        leave([this] { enter(State::Replays); }); // ((noxcpp) menus_replays.cpp)
         return true;
     }
     return false;
@@ -867,7 +891,8 @@ void Menus::onSolo()
     solo_ = true;
     soloScreensMode_.clear();
     questGame_ = false;
-    viaSelChar_ = nox::client::solo_menu::countSaveFiles(saveRoot_) != 0;
+    // (noxcpp: with no saved game but copies of one, the load list too: its Restore backup...)
+    viaSelChar_ = nox::client::solo_menu::countSaveFiles(saveRoot_) != 0 || nox::player::save_backups::anyGameCopies(saveRoot_ / "Save");
     const State next = viaSelChar_ ? State::SelChar : State::SelClass;
     leave([this, next] { enter(next); });
 }
@@ -890,7 +915,8 @@ void Menus::onSoloScreensMode(const std::string& modeId, bool local)
     solo_ = true;
     soloScreensMode_ = modeId;
     questGame_ = false;
-    viaSelChar_ = nox::client::solo_menu::countSaveFiles(soloRoot()) != 0;
+    viaSelChar_ = nox::client::solo_menu::countSaveFiles(soloRoot()) != 0 ||
+                  nox::player::save_backups::anyGameCopies(soloRoot() / "Save"); // (noxcpp: as onSolo's)
     const State next = viaSelChar_ ? State::SelChar : State::SelClass;
     leave([this, next] { enter(next); });
 }
@@ -948,7 +974,9 @@ void Menus::onSoloQuest()
     questGame_ = true;
     pendingHost_ = std::string(kSoloQuestHost);
     targetFor(pendingHost_); // (noxcpp: none, a quest)
-    viaSelChar_ = nox::client::solo_menu::countQuestCharacters(saveDir_) != 0;
+    // (noxcpp: with no quest character left but copies of a deleted one, the screen too: its Restore backup...)
+    viaSelChar_ = nox::client::solo_menu::countQuestCharacters(saveDir_) != 0 ||
+                  !nox::client::solo_menu::deletedCharacters(saveDir_, true).empty();
     const State next = viaSelChar_ ? State::SelChar : State::SelClass;
     leave([this, next] { enter(next); });
 }
@@ -1007,6 +1035,14 @@ void Menus::fillSoloList()
     }
     if (const int newest = saves::latest(soloSlots_); newest != -1) {
         lists->selectedLine = dates->selectedLine = names->selectedLine = newest;
+    }
+    markCopies(); // (noxcpp)
+    if (dates->selectedLine < 0) {
+        // (noxcpp) No saved game left but copies of one (Solo comes here for them): the first slot
+        // with copies picked, its Restore backup... lit.
+        if (const auto it = std::ranges::find(hasCopies_, true); it != hasCopies_.end()) {
+            lists->selectedLine = dates->selectedLine = names->selectedLine = static_cast<int>(it - hasCopies_.begin());
+        }
     }
 }
 
@@ -1083,6 +1119,8 @@ bool Menus::onSoloSelChar(gui::Window& from)
         break;
     case menu::DeleteAnswer::Ask:
         dialog(gui_.text("GUISave.c:DeleteSaveTitle"), gui_.text("GUISave.c:DeleteSaveMessage"), 0x38, [this] {
+            // (noxcpp: the slot kept among its copies first, for Restore backup...: save_backups.hpp)
+            nox::player::save_backups::beforeGameDelete(soloRoot() / "Save" / deleteName_);
             nox::server::saves::remove(soloRoot(), deleteName_, true);
             fillSoloList();
         });
@@ -1941,6 +1979,56 @@ void Menus::wolDialog(const std::string& title, const std::string& text, std::ui
     }
 }
 
+void Menus::updaterDialog(const std::string& title, const std::string& text, std::uint32_t flags, std::function<void()> onOk,
+                          std::function<void()> onCancel, const std::string& yesText, const std::string& noText)
+{
+    optsBack_->show(false);
+    // (Escape: its No or Cancel; with OK alone, its OK; with no button, nothing.)
+    std::function<void()> escape = (flags & (2 | 0x10)) ? onCancel : (flags & 1) ? onOk : nullptr;
+    const bool canEscape = (flags & (1 | 2 | 0x10)) != 0;
+    dialog(title, text, flags, std::move(onOk), std::move(onCancel), yesText, noText);
+    // The box made wider and taller for a few lines of text (dlg.wnd's holds one), its buttons along
+    // its foot: the first shown left of the middle, the second right of it, one alone in the middle.
+    constexpr int kW = 320, kH = 190, kButtonY = kH - 30;
+    dialog_->rect.w = kW;
+    dialog_->rect.h = kH;
+    if (gui::Window* t = dialog_->find(kDlgTitle)) {
+        t->rect = {5, 4, kW - 10, 15};
+    }
+    if (gui::Window* t = dialog_->find(kDlgText)) {
+        t->rect = {12, 26, kW - 24, kButtonY - 32};
+    }
+    std::vector<gui::Window*> shown;
+    for (const auto id : {kDlgOk, kDlgYes, kDlgCancel, kDlgNo}) {
+        if (gui::Window* b = dialog_->find(id); b && !b->hidden()) {
+            shown.push_back(b);
+        }
+    }
+    for (std::size_t i = 0; i < shown.size(); ++i) {
+        const int w = shown[i]->rect.w;
+        shown[i]->rect.x = shown.size() == 1 ? (kW - w) / 2 : i == 0 ? kW / 2 - w - 12 : kW / 2 + 12;
+        shown[i]->rect.y = kButtonY;
+    }
+    gui::centreOnScreen(*dialog_);
+    if (canEscape) {
+        dialogEscape_ = [this, escape] {
+            closeDialog();
+            if (escape) {
+                escape();
+            }
+        };
+    } else {
+        dialogEscape_ = [] {}; // (no way out: the box goes by itself)
+    }
+}
+
+void Menus::updaterText(const std::string& text)
+{
+    if (gui::Window* t = dialog_ ? dialog_->find(kDlgText) : nullptr) {
+        t->text = text;
+    }
+}
+
 std::string Menus::modeHostKey(std::string_view modeId, bool local)
 {
     return std::string(local ? "@solomode:" : "@hostnetmode:") + std::string(modeId);
@@ -2147,6 +2235,7 @@ void Menus::fillCharacterList()
     enable(screen_, kCharDelete, !shown_.empty());
     enable(screen_, kCharNew,
            shown_.empty() || !questGame_ || nox::client::solo_menu::countQuestCharacters(saveDir_) < 14);
+    markCopies(); // (noxcpp)
 }
 
 void Menus::chooseCharacter(const std::string& host)
@@ -2182,7 +2271,9 @@ void Menus::chooseCharacter(const std::string& host)
     // flag (client_countPlayerFiles02, a quest's 04), not the list's filter: a
     // .plr flagged only 1 (or unread) is listed there but doesn't lead to it.
     namespace menu = nox::client::solo_menu;
-    viaSelChar_ = (questGame_ ? menu::countQuestCharacters(saveDir_) : menu::countNetworkCharacters(saveDir_)) != 0;
+    // (noxcpp: or, with none, copies of a deleted one of the kind: the screen's Restore backup...)
+    viaSelChar_ = (questGame_ ? menu::countQuestCharacters(saveDir_) : menu::countNetworkCharacters(saveDir_)) != 0 ||
+                  !menu::deletedCharacters(saveDir_, questGame_).empty();
     const State next = viaSelChar_ ? State::SelChar : State::SelClass;
     leave([this, next] { enter(next); });
 }
@@ -2260,8 +2351,11 @@ bool Menus::onSelChar(gui::Window& from)
         }
         dialog(gui_.text("GUISave.c:DeleteCharacterTitle"), gui_.text("GUISave.c:DeleteCharacterMessage"), 8 | 0x10,
                [this, path] {
+                   // (noxcpp: the character kept among its copies first, for Restore backup...)
+                   nox::player::save_backups::beforeCharacterDelete(path);
                    std::error_code ec;
                    std::filesystem::remove(path, ec);
+                   std::filesystem::remove(nox::client::modbars::sidecarOf(path), ec); // (noxcpp: its mod slots, if any)
                    loadCharacters();
                    fillCharacterList();
                });
@@ -2283,6 +2377,9 @@ bool Menus::onSelChar(gui::Window& from)
         }
         return true;
     }
+    case kCharRestore: // (noxcpp) Restore backup... (menus_restore.cpp)
+        openRestore();
+        return true;
     case kCharNew:
         // (0x1F5: the script ids' counter set to 1000000000: our new game's own.)
         leave([this] { enter(State::SelClass); });
