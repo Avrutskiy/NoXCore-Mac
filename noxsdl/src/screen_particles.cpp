@@ -195,7 +195,7 @@ void ScreenParticles::shellPointer(SDL_Point mouse, bool pressed, const std::fun
 }
 
 void ScreenParticles::draw(SDL_Renderer* renderer, std::uint32_t frame, float scale, float offsetX, float offsetY,
-                           float width, float height, bool glow)
+                           float width, float height, bool glow, float between)
 {
     if (frame_ == 0 || frame < frame_) {
         frame_ = frame;
@@ -225,20 +225,34 @@ void ScreenParticles::draw(SDL_Renderer* renderer, std::uint32_t frame, float sc
     camera.y = -offsetY / scale + static_cast<float>(outH) / (2 * scale);
     SDL_Texture* tex = glow ? glowTexture(renderer) : nullptr;
     const bool smooth = fxdraw::smoothOn();
-    for (const auto& s : sparks_) {
-        const auto& c = kColors[static_cast<std::size_t>(s.kind)];
-        // Smooth drawing takes the exact position; the exe's shapes sit on whole pixels.
-        const float x = smooth ? static_cast<float>(s.x) / 65536.0f : static_cast<float>(s.x >> 16);
-        const float y = smooth ? static_cast<float>(s.y) / 65536.0f : static_cast<float>(s.y >> 16);
-        if (tex && s.size > 0) {
-            // The glow: size + 4 round, intensity size x 32, added on.
-            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_ADD);
-            fxdraw::glow(renderer, camera, tex, x, y, c.glow, static_cast<float>(s.size + 4), s.size * 32);
+    // `between` of the way to its next step (step(): gravity first, then the move). Smooth drawing
+    // takes the exact position; the exe's shapes sit on whole pixels (in double: exact for 16.16).
+    const auto at = [&](const Spark& s) {
+        const double t = between;
+        const double x = (s.x + s.vx * t) / 65536.0;
+        const double y = (s.y + (s.vy + s.gravity * t) * t) / 65536.0;
+        return SDL_FPoint{static_cast<float>(smooth ? x : std::floor(x)), static_cast<float>(smooth ? y : std::floor(y))};
+    };
+    // All the glows, then all the points: one blend and one kind of draw each, so they batch (spark by
+    // spark, a burst and its trails were thousands of draws). Points now sit over every glow.
+    if (tex) {
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_ADD);
+        for (const auto& s : sparks_) {
+            if (s.size > 0) {
+                // The glow: size + 4 round, intensity size x 32, added on.
+                const SDL_FPoint p = at(s);
+                fxdraw::glow(renderer, camera, tex, p.x, p.y, kColors[static_cast<std::size_t>(s.kind)].glow,
+                             static_cast<float>(s.size + 4), s.size * 32);
+            }
         }
+    }
+    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+    for (const auto& s : sparks_) {
         // The point (drawPointMB), size / 2.
-        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+        const auto& c = kColors[static_cast<std::size_t>(s.kind)];
+        const SDL_FPoint p = at(s);
         SDL_SetRenderDrawColor(renderer, c.point.r, c.point.g, c.point.b, 255);
-        fxdraw::point(renderer, camera, x, y, s.size >> 1);
+        fxdraw::point(renderer, camera, p.x, p.y, s.size >> 1);
     }
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
 }

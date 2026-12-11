@@ -8,7 +8,9 @@
 //   400    Westwood Online or network (ArnaMain.wnd). Westwood Online logs in first
 //          (1700); Network goes straight to 10000 without a login, as before. Network's game
 //          list is LAN play's, as the game's: the LAN's games (and servers.txt's, after them),
-//          never XWIS's. Westwood Online's lists XWIS, plus the LAN and servers.txt.
+//          never XWIS's. Westwood Online's lists XWIS, plus the LAN and servers.txt. (noxcpp:
+//          Replays, under Network, goes on to 520, the replays (menus_replays.cpp); its Back and
+//          a replay's end come back here.)
 //   1700   the XWIS login (wollogin.c, wolapi.wnd): the saved logins (WOLAPI's
 //          Wchat\Nick1-128, io/wol_login.hpp) in the list, a pick filling the name, the password
 //          (saved encoded) and "Save This Login?"; Login logs in to XWIS (lobby/wol_chat), saves
@@ -174,7 +176,7 @@ public:
     Menus& operator=(const Menus&) = delete;
 
     void showMainMenu();
-    /// (noxcpp) The Replays screen (the main menu on the back stack): a replay's end.
+    /// (noxcpp) The Replays screen (the Online screen under it): a replay's end.
     void showReplays();
     /// Straight to the game browser (main menu and online / network on the back stack).
     void showGameBrowser();
@@ -189,9 +191,9 @@ public:
     /// A notice over the screen (Gui_Dialog_Create with flags 0x21: OK), its title and text string
     /// ids ("Noxworld.c:Notification", "Noxworld.c:Timeout": Gui_ShowTimeoutNotice's).
     void notice(const std::string& titleId, const std::string& textId);
-    /// (noxcpp) The updater's message box (updater.hpp), before any screen is up: dialog()'s, over the
-    /// background alone (the Options / Back bar hidden till a screen comes), Escape its No or Cancel
-    /// (nothing with neither).
+    /// (noxcpp) The updater's message box (updater.hpp), before any screen is up: dialog()'s, on the
+    /// start-up's black (setStartUpBlack; else over the background alone, the Options / Back bar hidden
+    /// till a screen comes), Escape its No or Cancel (nothing with neither).
     void updaterDialog(const std::string& title, const std::string& text, std::uint32_t flags, std::function<void()> onOk,
                        std::function<void()> onCancel, const std::string& yesText = {}, const std::string& noText = {});
     /// Its text now (a download's progress).
@@ -258,6 +260,18 @@ public:
     /// back, as Back from any screen.
     void optionsClosed();
 
+    /// (noxcpp) The start-up's black (startup_black.hpp), from launch till its legal screen: nothing of
+    /// the menus is drawn but a message box that's up (the updater's), and nothing but that box takes
+    /// input. Off again with the main menu at the latest (showMainMenu).
+    void setStartUpBlack(bool on) { startUpBlack_ = on; }
+    bool startUpBlack() const { return startUpBlack_; }
+    /// A message box is up (at start-up, the updater's).
+    bool dialogUp() const { return dialog_ != nullptr; }
+    /// (noxcpp) A line in the middle of the menus' 640 x 480, in the large font and the message boxes'
+    /// gold: the update check's wait (updateWaitNotice). Placed by `steady` (the line at its widest,
+    /// its moving dots all there) so it doesn't shift as they change.
+    void drawNotice(SDL_Renderer* renderer, int width, int height, const std::string& text, const std::string& steady);
+
     void update(std::uint64_t nowMs);
     void draw(SDL_Renderer* renderer, int width, int height);
     /// The credits' fades, over everything (after the pointer, as the exe's records over the GUI).
@@ -286,6 +300,9 @@ private:
     bool shellSound(int message) const;
     bool onMainMenu(gui::Window& from);
     bool onOnline(gui::Window& from);
+    /// Multiplay's choice (no solo, no quest): before the Online screen, from the main menu or a
+    /// replay's end.
+    void chooseMultiplay();
     bool onBrowser(gui::Window& from);
     bool onOptsBack(gui::Window& from);
     bool onSelChar(gui::Window& from);
@@ -418,7 +435,7 @@ private:
     void enterRestore();
     void fillRestoreList();
     bool onRestore(gui::Window& from);
-    // (noxcpp) Replays (menus_replays.cpp): the main menu's "Replays" and the screen listing them.
+    // (noxcpp) Replays (menus_replays.cpp): the Online screen's "Replays" and the screen listing them.
     void addReplaysButton(nox::gui::WindowDef& def);
     void drawReplaysButton();
     void enterReplays();
@@ -538,6 +555,7 @@ private:
     std::string charScreen_;
     std::map<std::string, bool, std::less<>> modeOnly_;
     gui::Window* dialog_ = nullptr;
+    bool startUpBlack_ = false; ///< (noxcpp) setStartUpBlack
     /// The keys of the dialog `dialogKeysOf_` (noxcpp's mode lists: arrows and Enter) while it's
     /// the one up; true when it took the key.
     std::function<bool(const SDL_KeyboardEvent&)> dialogKeys_;

@@ -124,16 +124,7 @@ void fixMonster(World& world, ServerObject& o, bool carried)
                 if (def.argTypes[k] == 1) {
                     it.args[2 * k] = v == 0 ? 0u : find(v);
                 } else if (def.argTypes[k] == 2) {
-                    std::uint32_t index = 0;
-                    if (v != 0) {
-                        for (std::size_t n = 0; n < world.waypoints().size(); ++n) {
-                            if (static_cast<std::uint32_t>(world.waypoints()[n].id) == v) {
-                                index = static_cast<std::uint32_t>(n + 1);
-                                break;
-                            }
-                        }
-                    }
-                    it.args[2 * k] = index;
+                    it.args[2 * k] = v != 0 ? world.waypointIndexOf(static_cast<std::int32_t>(v)) : 0u;
                 }
             }
         }
@@ -195,7 +186,7 @@ ServerObject* makeSaveLocation(Server& server, ServerObject* exit)
     if (!location) {
         return nullptr;
     }
-    location->scriptId = host->scriptId;
+    world.setScriptId(*location, host->scriptId);
     const std::uint32_t locationExtent = location->extent;
     for (ServerObject* o : ownedList(world, *host)) {
         if (o->flags & ObjFlag::Active) {
@@ -230,7 +221,7 @@ void restoreFromSaveLocation(Server& server)
             markMinimap(world, *host, *o, 1); // (netMarkMinimapObject)
         }
     }
-    location->scriptId = 0;
+    world.setScriptId(*location, 0);
     location->pendingDelete = true; // (delayedDeleteObject)
 }
 
@@ -397,8 +388,8 @@ void soloMapLoaded(Server& server, bool fromSave, const std::vector<std::uint32_
             ServerObject& o = *p;
             if (o.typeName == "SaveGameLocation") {
                 setPosition(world, *host, o.x, o.y, server.clock().frame());
-                host->scriptId = o.scriptId;
-                o.scriptId = 0;
+                world.setScriptId(*host, o.scriptId);
+                world.setScriptId(o, 0);
                 o.pendingDelete = true; // (delayedDeleteObject)
             } else if ((o.classes & things::ObjectClass::Monster) && o.monster) {
                 fixMonster(world, o, isCarried(o.extent));

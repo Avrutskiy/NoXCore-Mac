@@ -26,6 +26,7 @@
 
 #include "gui_nav.hpp"
 #include "sprite_cache.hpp"
+#include "ime.hpp"
 #include "text.hpp"
 
 #include "noxcore/gui/window_file.hpp"
@@ -157,7 +158,7 @@ public:
     std::string backgroundImage, enabledImage, disabledImage, hiliteImage, selectedImage;
     SDL_Point imageOffset{};
     /// (noxcpp) A button's images drawn only inside this (relative to the window; none: whole): a
-    /// copy of a game button whose picture holds the art round it (the main menu's Replays).
+    /// copy of a game button whose picture holds the art round it (the Online screen's Replays).
     std::optional<SDL_Rect> imageClip;
     bool largeFont = false;
     /// (noxsdl's) The large font drawn at this share of its size (its 16-unit line), for screens whose
@@ -461,7 +462,15 @@ public:
     Window* hovered() const { return hover_; }
     /// The window the left button's press went to (the enabled one under it), till its release.
     Window* pressed() const { return pressed_; }
-    void setFocus(Window* w) { focus_ = w; }
+    void setFocus(Window* w)
+    {
+        if (w != focus_) {
+            ime_.clear(); // ((noxcpp) a composition stays with its field)
+        }
+        focus_ = w;
+    }
+    /// (noxcpp) What the system's input method is composing for the focused entry field.
+    const ImeComposition& composition() const { return ime_; }
 
     /// (noxcpp) The game controller's focus (gui_nav.hpp), or null.
     Window* navFocus() const { return nav_.focus(); }
@@ -504,6 +513,8 @@ public:
     /// Steps the slides (30 a second).
     void update(std::uint64_t nowMs);
     void draw(SDL_Renderer* renderer, int width, int height);
+    /// (noxcpp) One top-level window alone (and the pad's focus): the start-up's message box on black.
+    void drawOnly(SDL_Renderer* renderer, int width, int height, Window& top);
     /// Mouse input; returns whether a window took it.
     bool handleEvent(const SDL_Event& event, int width, int height);
 
@@ -534,6 +545,7 @@ private:
     Window* pressed_ = nullptr;
     Window* modal_ = nullptr;
     Window* focus_ = nullptr;
+    ImeComposition ime_; ///< (noxcpp) the input method's text being composed for focus_
     Navigator nav_;
     std::function<bool(int)> tabs_;
     bool padNav_ = true;

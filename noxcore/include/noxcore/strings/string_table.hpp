@@ -125,6 +125,12 @@ public:
 
     void setFallback(std::shared_ptr<const CsfFallback> fallback) { fallback_ = std::move(fallback); }
     const CsfFallback* fallback() const { return fallback_.get(); }
+    /// The Replace rule (csfFallbackRule): each entry whose label `texts` has takes its texts in
+    /// place of the file's, variant by variant, its count and each variant's speech file kept (a
+    /// variant `texts` lacks keeps the file's text). Once at load, as setFallback. Returns how
+    /// many entries changed. A text whose format codes (%s, %d...) aren't the file's own for that
+    /// variant isn't taken (the file's stays; counted in `kept`).
+    std::size_t replaceTexts(const CsfFallback& texts, std::size_t* kept = nullptr);
 
     // ---- the text overlay (a script mode's nox.setText: ui_proto.hpp's kTextSet and kTextClear)
     //

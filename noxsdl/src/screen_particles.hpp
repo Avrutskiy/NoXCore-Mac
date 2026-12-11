@@ -43,8 +43,9 @@ public:
 
     /// Moves them on to `frame` (30 a second) and draws them: game pixel (x, y) at output
     /// (offsetX + x * scale, offsetY + y * scale), on a screen `width` x `height` game pixels.
+    /// `between` (0-1): how far the clock is past `frame`; each spark drawn that far along its step.
     void draw(SDL_Renderer* renderer, std::uint32_t frame, float scale, float offsetX, float offsetY, float width,
-              float height, bool glow);
+              float height, bool glow, float between = 0.0f);
 
     /// One frame of the shell pointer's sparks (the shell's main loop), the mouse at `mouse` in the menus'
     /// 640 x 480 pixels with the left button `pressed`; `boom` plays ShellMouseBoom with a press's

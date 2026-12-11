@@ -195,6 +195,32 @@ const StringEntry* StringTable::find(std::string_view label) const
     return nullptr;
 }
 
+std::size_t StringTable::replaceTexts(const CsfFallback& texts, std::size_t* kept)
+{
+    std::size_t changed = 0;
+    for (StringEntry& e : entries_) {
+        const auto it = texts.entries.find(e.label);
+        if (it == texts.entries.end()) {
+            continue;
+        }
+        // (the count kept: a server's random pick among them, and the speech beside each, stay)
+        const std::size_t n = std::min(e.variants.size(), it->second.variants.size());
+        bool any = false;
+        for (std::size_t i = 0; i < n; ++i) {
+            // (a text whose format codes aren't the csf's own: the game's printf would read its
+            // arguments wrongly, so the csf's text stays)
+            if (!sameFormatCodes(e.variants[i].text, it->second.variants[i].text)) {
+                if (kept) ++*kept;
+                continue;
+            }
+            e.variants[i].text = it->second.variants[i].text;
+            any = true;
+        }
+        changed += any ? 1 : 0;
+    }
+    return changed;
+}
+
 const StringEntry* StringTable::Overlay::find(std::string_view label) const
 {
     // (Another thread's lookup never touches the entries: `on` is read first, the thread after it.)
@@ -492,7 +518,13 @@ std::string utf8ToWire8(std::string_view utf8)
 std::string fitWire8(std::string_view utf8, std::size_t bytes)
 {
     if (wireCodepage() == LegacyCodepage::Latin1) {
-        return std::string(utf8.substr(0, bytes));
+        // The first `bytes` bytes, (noxcpp) less a character cut in half (a Chinese name's three
+        // bytes): a NoX Core peer reads the rest as UTF-8 still, not as Latin-1.
+        std::size_t n = std::min(utf8.size(), bytes);
+        while (n > 0 && n < utf8.size() && (static_cast<unsigned char>(utf8[n]) & 0xC0) == 0x80) {
+            --n;
+        }
+        return std::string(utf8.substr(0, n));
     }
     const std::u16string wide = fromUtf8(utf8);
     std::size_t n = std::min(wide.size(), bytes);

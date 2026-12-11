@@ -84,6 +84,7 @@ BookContext bookContext(const App& app)
     c.quest = (client.world().game().gameFlags & 0x1000) != 0;
     c.allKnown = everySpellKnown(app);
     c.frame = clockFrame(); // (the exe's input sequence, not the game frame: book_award.hpp)
+    c.between = clockBetween(c.frame);
     c.multiclass = multiclass(app);
     c.modeOwnsBook = client.modeOwnsBook();
     c.mods = app.modBookEntries;
@@ -824,7 +825,11 @@ void stepFlight(App& app)
         const float dx = b.x - a.x, dy = b.y - a.y, len = std::max(0.001f, std::hypot(dx, dy));
         f.step = {dx / len * speed, dy / len * speed};
     }
-    for (int n = 0; n < 2; ++n) {
+    // Two trail sparks a step: one here, the other halfway to the next step (drawFlight), or here
+    // too when no draw reached halfway.
+    const int now = f.halfSparked ? 1 : 2;
+    f.halfSparked = false;
+    for (int n = 0; n < now; ++n) {
         const int timer = p.rand(2, 4);
         const int size = p.rand(1, 2);
         const int y = static_cast<int>(f.pos.y) + p.rand(0, 0x1E);
@@ -862,8 +867,20 @@ void drawFlight(App& app)
         return;
     }
     const float s = Hud::scale(app.camera.viewWidth, app.camera.viewHeight);
-    const SDL_FRect dst{(app.flight->pos.x + sp->offsetX) * s, (app.flight->pos.y + sp->offsetY) * s, sp->width * s,
-                        sp->height * s};
+    // Stepped 30 a second (flightFrame the last): drawn as far along its step as the clock is past it.
+    const float between = app.flight->burst ? clockBetween(app.flightFrame) : 0.0f;
+    const float fx = app.flight->pos.x + app.flight->step.x * between;
+    const float fy = app.flight->pos.y + app.flight->step.y * between;
+    if (app.flight->burst && between >= 0.5f && !app.flight->halfSparked && app.book) {
+        // The step's second trail spark, halfway (stepFlight threw the first).
+        auto& p = app.book->particles;
+        const int timer = p.rand(2, 4);
+        const int size = p.rand(1, 2);
+        const int y = static_cast<int>(fy) + p.rand(0, 0x1E);
+        p.add(app.flight->ability ? 3 : 0, static_cast<int>(fx) + p.rand(0, 0x1E), y, 0, 0, 0, size, timer, 1, true);
+        app.flight->halfSparked = true;
+    }
+    const SDL_FRect dst{(fx + sp->offsetX) * s, (fy + sp->offsetY) * s, sp->width * s, sp->height * s};
     app.sprites->render(*sp, nullptr, dst);
 }
 

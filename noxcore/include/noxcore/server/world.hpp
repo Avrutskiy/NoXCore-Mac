@@ -20,6 +20,7 @@
 #include "noxcore/things/monster_db.hpp"
 #include "noxcore/things/sound_sets.hpp"
 #include "noxcore/things/thing_db.hpp"
+#include "noxcore/util/text.hpp"
 #include "noxcore/util/x87.hpp"
 
 #include <algorithm>
@@ -37,6 +38,7 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace nox::server {
@@ -421,6 +423,16 @@ struct PlayerControl {
         bool active = true;
     };
     std::vector<Event> controls;
+    /// (noxcpp, read by a mode: nox.control) The code in the control buffer's first place as the game
+    /// leaves it there: the first control of the first batch since the buffer was last emptied, kept
+    /// through the frame's emptying (only the count is reset) until another batch comes; 0 before any.
+    /// And how many batches have set it. Nothing of the game reads them.
+    std::uint8_t firstControl = 0;
+    /// (noxcpp) Set by a NoX Core client's batch of facing and move alone (one it may send between
+    /// its input frames): a later batch of the same frame that begins with another control takes
+    /// the first place (addControls' `between`). A stock client's never.
+    bool firstControlBetween = false;
+    std::uint32_t firstControlBatches = 0;
 };
 
 /// What a client is sent of an object, and how often it moves (clock.hpp).
@@ -472,6 +484,57 @@ private:
     bool marked_ = false;
 };
 
+class World;
+
+/// ServerObject::scriptId: read as the number it holds; set only through World::setScriptId, which
+/// keeps the world's script-id index (World::byScriptId) in step, so a write that misses the index
+/// doesn't compile. Copied with its object (a new thing, not yet in a world, or a copy of one);
+/// never assigned over one, so a ServerObject isn't assignable as a whole.
+class ScriptIdField {
+public:
+    ScriptIdField() = default;
+    ScriptIdField(const ScriptIdField&) = default;
+    ScriptIdField& operator=(const ScriptIdField&) = delete;
+    operator std::int32_t() const noexcept { return v_; }
+    std::int32_t get() const noexcept { return v_; }
+
+private:
+    friend class World;
+    std::int32_t v_ = 0;
+};
+
+/// ServerObject::scriptName: read as the Name it holds; set only through World::setScriptName,
+/// which keeps the world's name index (World::byScriptName) in step. As ScriptIdField otherwise.
+class ScriptNameField {
+public:
+    ScriptNameField() = default;
+    ScriptNameField(const ScriptNameField&) = default;
+    ScriptNameField& operator=(const ScriptNameField&) = delete;
+    const Name& get() const noexcept { return n_; }
+    operator const Name&() const noexcept { return n_; }
+    operator std::string_view() const noexcept { return n_.view(); }
+    operator const std::string&() const noexcept { return n_.str(); }
+    std::string_view view() const noexcept { return n_.view(); }
+    const std::string& str() const noexcept { return n_.str(); }
+    const char* c_str() const noexcept { return n_.c_str(); }
+    std::size_t size() const noexcept { return n_.size(); }
+    bool empty() const noexcept { return n_.empty(); }
+    bool starts_with(std::string_view s) const noexcept { return n_.starts_with(s); }
+    bool ends_with(std::string_view s) const noexcept { return n_.ends_with(s); }
+    std::size_t find(std::string_view s, std::size_t pos = 0) const noexcept { return n_.find(s, pos); }
+    std::size_t find(char c, std::size_t pos = 0) const noexcept { return n_.find(c, pos); }
+    std::string substr(std::size_t pos = 0, std::size_t n = std::string::npos) const { return n_.substr(pos, n); }
+    friend bool operator==(const ScriptNameField& a, const ScriptNameField& b) noexcept { return a.n_ == b.n_; }
+    friend bool operator==(const ScriptNameField& a, const Name& b) noexcept { return a.n_ == b; }
+    friend bool operator==(const ScriptNameField& a, std::string_view b) noexcept { return a.n_.view() == b; }
+    friend bool operator==(const ScriptNameField& a, const std::string& b) noexcept { return a.n_.view() == b; }
+    friend bool operator==(const ScriptNameField& a, const char* b) noexcept { return a.n_ == b; }
+
+private:
+    friend class World;
+    Name n_;
+};
+
 /// One thing in the world: a player's unit, a monster, an item, a missile, a door, scenery... (the
 /// exe's object record). The common fields are inline; the rare, big parts (a player's, a
 /// monster's, a trigger's...) are Boxed, on the heap, so most objects stay small.
@@ -481,7 +544,7 @@ struct ServerObject {
     // units update, its last pass) read of each: a line or two of the object's, not a line here
     // and there across it.
     std::uint32_t extent = 0;   ///< the map's number for it; the network's id
-    std::int32_t scriptId = 0;  ///< what scripts call it by (Object("name") returns it)
+    ScriptIdField scriptId;     ///< what scripts call it by (Object("name") returns it); World::setScriptId
     std::uint16_t type = 0;     ///< thing.bin index, 1-based (0: unknown)
     DeleteMark pendingDelete;   ///< Delete: gone at the end of the frame (delayedDeleteObject)
     bool updates = false;       ///< has an UPDATE function
@@ -497,7 +560,7 @@ struct ServerObject {
     Name typeName;
     std::uint32_t classes = 0;
     std::uint32_t subclasses = 0;
-    Name scriptName;
+    ScriptNameField scriptName; ///< (World::setScriptName)
     float x = 0;
     float y = 0;
     float newX = 0;      ///< where this frame's steps have it (NewPos)
@@ -1312,8 +1375,19 @@ struct WallTable {
 /// null, for byExtent's lookups (no search); an extent past kLimit is in the map alone. And counts
 /// of the players' units, the sentries and the balls put in or taken out (World::playerUnits,
 /// sentryUnits, ballUnits). Beside the table, a bit an extent that has an object, so a walk of
-/// them all in the extents' order needn't step through the map (World::eachObject).
+/// them all in the extents' order needn't step through the map (World::eachObject). And the script
+/// ids' and names' index (World::byScriptId, byScriptName): each id's, each whole name's and each
+/// bare name's (what follows a name's first ':', or the whole of one without) objects' extents,
+/// ascending (the map's order, the one the walks they stand for took); kept in step by the puts and
+/// takes here and by World::setScriptId / setScriptName, the fields' only writers.
 struct ExtentTable {
+    /// (Keys looked up by a string_view without making a string.)
+    struct TextHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
+    };
+    using Extents = std::vector<std::uint32_t>;
+    using NameIndex = std::unordered_map<std::string, Extents, TextHash, std::equal_to<>>;
     static constexpr std::uint32_t kLimit = 0x10000;
     std::vector<ServerObject*> objects; ///< by extent (grown as they come)
     std::vector<std::uint64_t> present; ///< by extent, 64 a word: those in `objects`
@@ -1334,6 +1408,9 @@ struct ExtentTable {
         if (o.pendingDelete) {
             o.pendingDelete = true; // (one coming back already marked counts as a new mark, so the deletions pass sees it)
         }
+        addScriptId(extent, o.scriptId);
+        addScriptName(extent, o.scriptName.view());
+        addType(extent, o.typeName);
     }
     void remove(std::uint32_t extent, ServerObject& o) noexcept
     {
@@ -1342,11 +1419,18 @@ struct ExtentTable {
             present[extent / 64] &= ~(std::uint64_t{1} << (extent % 64));
         }
         counted(o);
+        removeScriptId(extent, o.scriptId);
+        removeScriptName(extent, o.scriptName.view());
+        removeType(extent, o.typeName);
     }
     void clear() noexcept
     {
         objects.clear();
         present.clear();
+        scriptIds.clear();
+        fullNames.clear();
+        bareNames.clear();
+        types.clear();
         ++playersMoved;
         ++sentriesMoved;
         ++ballsMoved;
@@ -1365,6 +1449,82 @@ struct ExtentTable {
     }
     /// The extent's object (null: none), extent < kLimit.
     ServerObject* at(std::uint32_t extent) const noexcept { return extent < objects.size() ? objects[extent] : nullptr; }
+
+    std::unordered_map<std::int32_t, Extents> scriptIds;
+    NameIndex fullNames;
+    NameIndex bareNames;
+    /// A name's bare part: what follows its first ':', or the whole of one without.
+    static std::string_view bare(std::string_view name) noexcept
+    {
+        const auto colon = name.find(':');
+        return colon == std::string_view::npos ? name : name.substr(colon + 1);
+    }
+    static void put(Extents& v, std::uint32_t extent)
+    {
+        if (v.empty() || v.back() < extent) {
+            v.push_back(extent); // (a load's, in the extents' order: no search)
+        } else if (const auto it = std::lower_bound(v.begin(), v.end(), extent); it == v.end() || *it != extent) {
+            v.insert(it, extent);
+        }
+    }
+    static bool take(Extents& v, std::uint32_t extent) noexcept
+    {
+        if (const auto it = std::lower_bound(v.begin(), v.end(), extent); it != v.end() && *it == extent) {
+            v.erase(it);
+        }
+        return v.empty();
+    }
+    void addScriptId(std::uint32_t extent, std::int32_t id) { put(scriptIds[id], extent); }
+    void removeScriptId(std::uint32_t extent, std::int32_t id) noexcept
+    {
+        if (const auto it = scriptIds.find(id); it != scriptIds.end() && take(it->second, extent)) {
+            scriptIds.erase(it);
+        }
+    }
+    void addScriptName(std::uint32_t extent, std::string_view name)
+    {
+        if (name.empty()) {
+            return;
+        }
+        const auto into = [&](NameIndex& m, std::string_view key) {
+            auto it = m.find(key);
+            if (it == m.end()) {
+                it = m.emplace(std::string(key), Extents{}).first;
+            }
+            put(it->second, extent);
+        };
+        into(fullNames, name);
+        into(bareNames, bare(name));
+    }
+    void removeScriptName(std::uint32_t extent, std::string_view name) noexcept
+    {
+        if (name.empty()) {
+            return;
+        }
+        const auto from = [&](NameIndex& m, std::string_view key) {
+            if (const auto it = m.find(key); it != m.end() && take(it->second, extent)) {
+                m.erase(it);
+            }
+        };
+        from(fullNames, name);
+        from(bareNames, bare(name));
+    }
+    /// (noxcpp) Each type's objects (World::objectsOfType), by the type's name: its interned text,
+    /// which lives as long as the program, so a key needs no copy of it. Kept in step by the puts
+    /// and takes here and by World::setTypeName, the only writer of an object's type in the world.
+    std::unordered_map<std::string_view, Extents> types;
+    void addType(std::uint32_t extent, const Name& type)
+    {
+        if (!type.empty()) {
+            put(types[type.view()], extent);
+        }
+    }
+    void removeType(std::uint32_t extent, const Name& type) noexcept
+    {
+        if (const auto it = type.empty() ? types.end() : types.find(type.view()); it != types.end() && take(it->second, extent)) {
+            types.erase(it);
+        }
+    }
 };
 
 /// The objects with a record of a kind, in the extents' order (World::playerUnits, sentryUnits): a
@@ -2118,7 +2278,67 @@ public:
         std::uint32_t type = 0;
         std::uint32_t value = 0;
     };
-    std::vector<QuestVariable> questVariables;
+    /// The list (read as a vector is: walked, counted, indexed), with an index of its names
+    /// without case (equalsNoCase's ASCII fold) kept by every change made here, the list's only
+    /// writers (quest_status.hpp's find, set and reset; a whole list put in, or cleared).
+    class QuestVariableList {
+    public:
+        using List = std::vector<QuestVariable>;
+        QuestVariableList() = default;
+        QuestVariableList& operator=(List list)
+        {
+            list_ = std::move(list);
+            reindex();
+            return *this;
+        }
+        List::const_iterator begin() const noexcept { return list_.begin(); }
+        List::const_iterator end() const noexcept { return list_.end(); }
+        std::size_t size() const noexcept { return list_.size(); }
+        bool empty() const noexcept { return list_.empty(); }
+        const QuestVariable& operator[](std::size_t i) const noexcept { return list_[i]; }
+        void clear() noexcept
+        {
+            list_.clear();
+            index_.clear();
+        }
+        /// The first (newest) of that whole name, case ignored: null for none. Its value may be
+        /// changed through it, never its name.
+        QuestVariable* find(std::string_view name) noexcept
+        {
+            const auto it = index_.find(name);
+            return it != index_.end() ? &list_[list_.size() - 1 - it->second] : nullptr;
+        }
+        /// A new one at the list's head.
+        void pushFront(QuestVariable q)
+        {
+            list_.insert(list_.begin(), std::move(q));
+            index_.insert_or_assign(list_.front().name, list_.size() - 1);
+        }
+        void erase(std::size_t i)
+        {
+            list_.erase(list_.begin() + static_cast<std::ptrdiff_t>(i));
+            reindex();
+        }
+        template <class Pred>
+        void eraseIf(Pred&& drop)
+        {
+            std::erase_if(list_, drop);
+            reindex();
+        }
+
+    private:
+        void reindex()
+        {
+            index_.clear();
+            for (std::size_t i = list_.size(); i-- > 0;) {
+                index_.insert_or_assign(list_[i].name, list_.size() - 1 - i); // (the first of a name last)
+            }
+        }
+        List list_;
+        /// Each name's first place, counted from the list's end (a new one at the head moves none).
+        std::unordered_map<std::string, std::size_t, util::NoCaseHash, util::NoCaseEqual> index_;
+    };
+    QuestVariableList questVariables;
     /// A solo .plr's magic walls waiting for the map (at most 15): where,
     /// whether it changed a wall there and what that was, the wall's material, look, shape and
     /// health. (Raised by restoreMagicWalls at the solo map's load: with the solo saves.)
@@ -2409,8 +2629,49 @@ public:
     void settleHurtBy(ServerObject& o);
     /// By script id, as server_scriptValToObjectPtr looks (inventories too, never a
     /// destroyed one: flag 0x20, set as delayedDeleteObject marks it, ours
-    /// pendingDelete). -1 and -2 (caller, trigger) are the script host's.
+    /// pendingDelete). -1 and -2 (caller, trigger) are the script host's. (noxcpp: from the script
+    /// ids' index, the walk's answer without the walk; see lookupChecks.)
     ServerObject* byScriptId(std::int32_t id);
+    /// What byScriptId and byScriptName answered by walking every object before the index: the
+    /// index's check (lookupChecks) and its tests'.
+    ServerObject* byScriptIdWalk(std::int32_t id);
+    ServerObject* byScriptNameWalk(std::string_view name);
+    /// The object's script id and script name: their only writers, which keep the index in step
+    /// for an object in this world (any other, one not yet put in, just takes them).
+    void setScriptId(ServerObject& o, std::int32_t id);
+    void setScriptName(ServerObject& o, Name name);
+    /// (noxcpp) The objects of a type (by its name), gone and deleted ones too, in the extents'
+    /// order: what a walk of every object comparing each one's typeName finds, in its order, from
+    /// the types' index (ExtentTable::types; see lookupChecks).
+    std::vector<ServerObject*> objectsOfType(std::string_view type);
+    /// What objectsOfType answered by walking every object before the index (lookupChecks).
+    std::vector<ServerObject*> objectsOfTypeWalk(std::string_view type);
+    /// (noxcpp) Each type name some object in the world has (but none), once, in no set order:
+    /// the types' index's keys, for a search by a type's traits (then objectsOfType per name).
+    template <class F>
+    void eachTypeName(F&& f) const
+    {
+        for (const auto& [type, extents] : objects_.index().types) {
+            f(type);
+        }
+    }
+    /// An object's type name changed in place, the types' index kept in step for one in this world
+    /// (a quest's generator taking its creatures' generator's name). A thing being made just takes it.
+    void setTypeName(ServerObject& o, Name type);
+    /// A thing being made (not in this world) made over as `proto`, its extent, map number and
+    /// script id kept: describe's copy of its type's prototype (ServerObject isn't assignable, its
+    /// script id and name being the index's). Throws for one in the world.
+    void remakeAs(ServerObject& o, const ServerObject& proto) const;
+    /// `o` put whole under `extent` (its extent field set to it), in place of any object there,
+    /// which it becomes (a pointer to that one is this one's), or new; the indexes file it as it is.
+    /// (Tests' and tools' way to put a made object in: the world's objects aren't assignable.)
+    ServerObject& put(std::uint32_t extent, ServerObject o);
+    /// (Tests) every byScriptId / byScriptName also walks, and a different answer ends the program
+    /// with what differed; off in a game.
+    static inline std::atomic<bool> lookupChecks{false};
+    /// How many index hits weren't what the index said (an object's id or name not the one it was
+    /// filed under), each answered by the walk instead: 0 while every write goes through the setters.
+    static std::uint64_t lookupFallbacks() noexcept { return lookupFallbacks_.load(std::memory_order_relaxed); }
     /// By map number (the exe's Extent: the number its map or .plr record gave it, fileExtent), as
     /// netGetUnitByExtent looks: a thing on the exe's object list whose number it is. That list is
     /// the world's things (none held, no missile, none new since the last pass, none with 0x20: ours
@@ -2441,14 +2702,24 @@ public:
     /// none: Map_CreateWallAt.
     WallCell& createWall(int x, int y);
     /// The wall cell a door is the leaf of (from
-    /// doorAttachWall), if any.
+    /// doorAttachWall), if any: the first in the walls' key order naming it. Found from an index
+    /// of the doors' cells (fed by attachDoorWall, built again after walls() is reached
+    /// writable), each hit checked against its cell.
     std::optional<std::pair<int, int>> doorCell(std::uint32_t door) const;
+    /// doorCell as a walk over every wall cell (the index's check).
+    std::optional<std::pair<int, int>> doorCellWalk(std::uint32_t door) const;
     /// When the last "locked" notice went to anyone (one timer for every door, chest, ankh and
     /// player: DoorCollide, ChestCollide and AnkhCollide's
     /// refusals; none within 1501 ms of it; here frames).
     std::optional<std::uint32_t> lockNoticeAt;
     using WallMap = IndexedMap<std::pair<int, int>, WallCell, WallTable>;
-    WallMap& walls() noexcept { return walls_; }
+    /// The wall cells. Reached writable, the doors' index (doorCell) is built again on its next
+    /// use: read-only callers use the const one.
+    WallMap& walls() noexcept
+    {
+        doorIndex_.built = false;
+        return walls_;
+    }
     const WallMap& walls() const noexcept { return walls_; }
     /// The secret walls' records (wallSecretBlock: each read
     /// put at the head, so the map's last first), by cell.
@@ -2497,15 +2768,29 @@ public:
     /// a step each, and those that shut or open by themselves counting down.
     void stepSecretWalls();
 
+    /// The first waypoint of that id in the list. (noxcpp: by an index of the ids, built at the
+    /// first lookup after the list was last handed out to change, waypoints(); see lookupChecks.)
     ServerWaypoint* waypoint(std::int32_t id);
+    /// waypoint(id)'s place in the list + 1 (0: none): the number the path search and the
+    /// monsters' stacks keep a waypoint by.
+    std::uint32_t waypointIndexOf(std::int32_t id);
     ServerWaypoint* waypointNamed(std::string_view name);
     /// Whether a waypoint's or group's own name `own` matches `name` (each one's part after a
     /// "scope:" the same; the scopes, when both have one, the same but for case).
     static bool namesMatch(std::string_view own, std::string_view name);
     /// The first waypoint whose name matches (namesMatch), in the exe's list order:
-    /// the map's.
+    /// the map's. (noxcpp: by an index of the names' parts after the scope, as waypoint's.)
     ServerWaypoint* waypointMatching(std::string_view name);
-    std::vector<ServerWaypoint>& waypoints() noexcept { return waypoints_; }
+    /// The waypoints to change: what's handed out here may be added to, taken from, renumbered or
+    /// renamed (a map's load, the tests), so the indexes of ids and names are built again at
+    /// their next lookup. The game's own reads take waypointList; a waypoint's place and on state
+    /// are changed through waypoint(id).
+    std::vector<ServerWaypoint>& waypoints() noexcept
+    {
+        listIndex_.waypointsBuilt = false;
+        return waypoints_;
+    }
+    const std::vector<ServerWaypoint>& waypointList() const noexcept { return waypoints_; }
     /// The waypoints not yet in the map grid's lists put there, by id, where each is now
     /// (waypointMapRegister as each is made: a map's as it's read; one added since,
     /// at the next search).
@@ -2520,23 +2805,47 @@ public:
     /// (noxcpp) The frame's sounds of the game's mod's own (modSounds: sound.hpp), apart from the
     /// game's so they take none of its list's room; sent and cleared with them.
     std::vector<SoundEvent>& modSoundEvents() noexcept { return modSoundEvents_; }
-    /// The map's polygons, index 1 first (the map's Polygons section).
-    std::vector<MapPolygon>& polygons() noexcept { return polygons_; }
+    /// The map's polygons, index 1 first (the map's Polygons section), to change: what's handed
+    /// out here may have polygons added, taken or reshaped, so polygonAt's cells are made again at
+    /// its next call. The game's own reads take polygonList, or polygon(n) for one's scripts and
+    /// visitors.
+    std::vector<MapPolygon>& polygons() noexcept
+    {
+        listIndex_.polygonsBuilt = false;
+        return polygons_;
+    }
+    const std::vector<MapPolygon>& polygonList() const noexcept { return polygons_; }
+    /// Polygon `n` (1-based, as polygonAt answers; at most the count): its scripts and who has
+    /// been in it may be changed through this, never its corners or box (polygons()).
+    MapPolygon& polygon(std::uint32_t n) noexcept { return polygons_[n - 1]; }
     /// The polygon (x, y) is in (polygonIsPlayerInPolygon): `current` first, then
     /// the others in order; with `scripted` only those with an enter or leave script
-    /// (a monster's). 1-based; 0 none.
+    /// (a monster's). 1-based; 0 none. (noxcpp: the others only those whose box meets the point's
+    /// cell, in the same order, from cells made at the first call after the polygons were handed
+    /// out to change: the walk passes over a polygon whose box doesn't hold the point without its
+    /// test, so the test's ray turns the same too. See lookupChecks.)
     std::uint32_t polygonAt(int x, int y, std::uint32_t current, bool scripted = false);
 
-    /// server_scriptGetGroup: the group of that id, newest first.
+    /// server_scriptGetGroup: the group of that id, newest first. (noxcpp: by an index of the
+    /// ids, built at the first lookup after the list was handed out to change, groups().)
     ServerGroup* group(std::int32_t id);
     ServerGroup* groupNamed(std::string_view name);
     /// A group's kind, a group of groups' that of the group its first member names
-    /// (none for an empty one or a missing group: the exe's reads nothing there).
+    /// (none for an empty one or a missing group: the exe's reads nothing there). (noxcpp: for a
+    /// group of this world's list, the kind worked out as group's index was built.)
     std::optional<ServerGroup::Kind> groupKind(const ServerGroup& g);
     /// The first group of `kind` (groupKind) whose name matches (namesMatch), newest
-    /// first (the script's ObjectGroup, WaypointGroup, WallGroup).
+    /// first (the script's ObjectGroup, WaypointGroup, WallGroup). (noxcpp: by an index of the
+    /// names' parts after the scope, as group's.)
     ServerGroup* groupMatching(std::string_view name, ServerGroup::Kind kind);
-    std::vector<ServerGroup>& groups() noexcept { return groups_; }
+    /// The groups to change (a map's load, the tests): their indexes are built again at the next
+    /// lookup. The game's own reads take groupList.
+    std::vector<ServerGroup>& groups() noexcept
+    {
+        listIndex_.groupsBuilt = false;
+        return groups_;
+    }
+    const std::vector<ServerGroup>& groupList() const noexcept { return groups_; }
 
     /// The floor (a FLOR index) at a point, -1 for none (tileNFromPoint: the
     /// 46-square cell's quarter, its tile or an edge blended over it).
@@ -2715,6 +3024,40 @@ private:
     std::vector<SoundEvent> modSoundEvents_;
     std::uint32_t polygonRay_ = 0; ///< the point-in-polygon ray's end, by its bit 2
     std::vector<ServerGroup> groups_;
+    /// (noxcpp) The waypoints', groups' and polygons' indexes, each built at its first lookup
+    /// after its list was handed out to change (waypoints(), groups(), polygons()): places in the
+    /// lists, so a copy or move of the world keeps them good.
+    struct ListIndex {
+        using Places = std::vector<std::uint32_t>;
+        using ByText = std::unordered_map<std::string, Places, ExtentTable::TextHash, std::equal_to<>>;
+        bool waypointsBuilt = false;
+        bool waypointsDense = false; ///< every waypoint's id its place + 1 (the ids' table not needed)
+        std::unordered_map<std::int32_t, std::uint32_t> waypointIds; ///< the first place of each id
+        ByText waypointRests;        ///< places by their names' parts after the scope, ascending
+        bool groupsBuilt = false;
+        std::unordered_map<std::int32_t, std::uint32_t> groupIds; ///< the last (newest) place of each id
+        ByText groupRests;           ///< places by their names' parts after the scope, descending
+        std::vector<std::optional<ServerGroup::Kind>> groupKinds; ///< each one's groupKind
+        bool polygonsBuilt = false;
+        Places polygonCellStart;     ///< by cell (x outer), where its polygons start in polygonCells
+        Places polygonCells;         ///< each cell's polygons (1-based) whose box meets it, ascending
+    };
+    ListIndex listIndex_;
+    /// doorCell's index: each door's first cell in the walls' key order.
+    struct DoorIndex {
+        bool built = false;
+        std::unordered_map<std::uint32_t, std::pair<int, int>> cells;
+    };
+    mutable DoorIndex doorIndex_;
+    void indexWaypoints();
+    void indexGroups();
+    void indexPolygons();
+    /// The answers the indexes stand for, as the walks gave them (lookupChecks).
+    ServerWaypoint* waypointWalk(std::int32_t id);
+    ServerWaypoint* waypointMatchingWalk(std::string_view name);
+    ServerGroup* groupWalk(std::int32_t id);
+    std::optional<ServerGroup::Kind> groupKindWalk(const ServerGroup& g);
+    ServerGroup* groupMatchingWalk(std::string_view name, ServerGroup::Kind kind);
     /// The floor: 128 x 128 cells of 46, each two tiles (the odd and
     /// the even), each with the edges blended over it (their floor, the EDGE's rows and columns,
     /// its direction).
@@ -2744,6 +3087,7 @@ private:
         bool named = false;
     };
     std::vector<Dying> dying_;
+    static inline std::atomic<std::uint64_t> lookupFallbacks_{0};
     std::vector<std::uint32_t> lingeringExtents_;
     /// The last sweep's deleted holders whose things the exe drops as it frees them at the next
     /// tick's sweep (dropAllItems): each one's copy as it was,

@@ -277,9 +277,9 @@ bool grantAbility(World* world, ServerObject& unit, int ability, bool notify)
                                                  static_cast<std::uint8_t>(code >> 8)};
             world->broadcasts().push_back({m, true, unit.extent});
             if (!p.transfer) {
-                for (const auto& [e, o] : world->objects()) {
-                    if (o.player && !o.gone() && &o != &unit) {
-                        world->broadcasts().push_back({m, true, o.extent});
+                for (const ServerObject* o : world->playerUnits()) { // (those a walk of every object finds, in its order)
+                    if (o->player && !o->gone() && o != &unit) {
+                        world->broadcasts().push_back({m, true, o->extent});
                     }
                 }
             }
@@ -419,11 +419,11 @@ void updatePolygon(World& world, ServerObject& unit)
         return;
     }
     const auto leave = [&](std::uint32_t index) {
-        if (index != 0 && index <= world.polygons().size() && world.script) {
-            world.script->callBlock(world.polygons()[index - 1].onLeave, unit.extent, 0);
+        if (index != 0 && index <= world.polygonList().size() && world.script) {
+            world.script->callBlock(world.polygon(index).onLeave, unit.extent, 0);
         }
     };
-    MapPolygon& poly = world.polygons()[now - 1];
+    MapPolygon& poly = world.polygon(now);
     if (p.polygon != kPolygonUnknown) {
         leave(p.polygon);
         // visited: one bit per player slot; the secret flag (1) is spent by the first finder.
@@ -433,10 +433,10 @@ void updatePolygon(World& world, ServerObject& unit)
             world.broadcasts().push_back({informStringBytes("GeneralPrint:SecretFound"), true, unit.extent});
             playSound(world, 0x388, unit);
             const std::uint32_t code = unit.extent;
-            for (const auto& [e, o] : world.objects()) {
-                if (o.player && &o != &unit) {
+            for (const ServerObject* o : world.playerUnits()) { // (those a walk of every object finds, in its order)
+                if (o->player && o != &unit) {
                     // MSG_INFORM 0x14 to everyone else, carrying the finder's code.
-                    world.broadcasts().push_back({{0xA9, 0x14, static_cast<std::uint8_t>(code), static_cast<std::uint8_t>(code >> 8), 0, 0}, true, o.extent});
+                    world.broadcasts().push_back({{0xA9, 0x14, static_cast<std::uint8_t>(code), static_cast<std::uint8_t>(code >> 8), 0, 0}, true, o->extent});
                 }
             }
             poly.flags &= ~1u;
@@ -635,7 +635,7 @@ void awardKillXP(Fight& fight, ServerObject& victim)
     }
 }
 
-void addControls(ServerObject& unit, std::span<const net::ControlEntry> entries)
+void addControls(ServerObject& unit, std::span<const net::ControlEntry> entries, bool between)
 {
     if (!unit.player) {
         return;
@@ -643,6 +643,17 @@ void addControls(ServerObject& unit, std::span<const net::ControlEntry> entries)
     auto& buffer = unit.player->controls;
     if (buffer.size() + entries.size() >= 128) {
         return; // (the whole batch, as SrvNet_OnPlayerInput)
+    }
+    // (noxcpp: the first place's code, kept for nox.control. A NoX Core client also sends its
+    // facing and move between its input frames; such a batch first in the frame gives the place to
+    // the frame's own batch when that begins with another control, as a stock client's one batch
+    // would have it. The buffer is emptied every frame, so a non-empty one is this frame's.)
+    const auto turnOrMove = [](net::ControlCode c) { return c == net::ControlCode::Orientation || c == net::ControlCode::MoveForward; };
+    PlayerControl& p = *unit.player;
+    if (!entries.empty() && (buffer.empty() || (p.firstControlBetween && !turnOrMove(entries.front().code)))) {
+        p.firstControl = static_cast<std::uint8_t>(entries.front().code);
+        p.firstControlBetween = between && buffer.empty() && std::ranges::all_of(entries, [&](const net::ControlEntry& e) { return turnOrMove(e.code); });
+        ++p.firstControlBatches;
     }
     for (const auto& e : entries) {
         buffer.push_back({static_cast<std::uint8_t>(e.code), e.data, true});
@@ -1972,9 +1983,9 @@ bool awardFieldGuide(World& world, ServerObject& unit, int creature, bool notify
         guide[static_cast<std::size_t>(other)] = true;
     }
     if (notify) {
-        for (const auto& [e, o] : world.objects()) {
-            if (o.player && !o.gone() && &o != &unit) {
-                notice(o);
+        for (const ServerObject* o : world.playerUnits()) { // (those a walk of every object finds, in its order)
+            if (o->player && !o->gone() && o != &unit) {
+                notice(*o);
             }
         }
     }

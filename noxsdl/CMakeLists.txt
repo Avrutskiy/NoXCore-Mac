@@ -192,6 +192,7 @@ add_executable(noxsdl WIN32
     src/stb_truetype.cpp
     src/text.cpp
     src/text_wrap.cpp
+    src/ime.cpp
     src/typeface.cpp
     src/font_choice.cpp
     src/frame.cpp
@@ -200,6 +201,7 @@ add_executable(noxsdl WIN32
     src/thing_art.cpp
     src/view3d.cpp
     src/view3d_gpu.cpp
+    src/view3d_app.cpp
     src/weather.cpp
 )
 # The program is noxcore.exe (Linux: noxcore); the target keeps its name, noxsdl, for the build
@@ -245,6 +247,11 @@ add_custom_command(TARGET noxsdl POST_BUILD
     # (fonts/NotoSansKR-SemiBold-Hangul.ttf's: res/fonts holds Noto Sans KR's Hangul, subset)
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/res/NotoSansKR-OFL.txt
             $<TARGET_FILE_DIR:noxsdl>/NotoSansKR-OFL.txt
+    # (fonts/NotoSansSC-SemiBold-Hans.ttf's and the Han pixel faces': Chinese text)
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/res/NotoSansSC-OFL.txt
+            $<TARGET_FILE_DIR:noxsdl>/NotoSansSC-OFL.txt
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/res/HanPixel-OFL.txt
+            $<TARGET_FILE_DIR:noxsdl>/HanPixel-OFL.txt
     VERBATIM
 )
 # The Nox-style fonts (res/fonts: NoxDefault, NoxLarge and their HD forms) into the fonts folder

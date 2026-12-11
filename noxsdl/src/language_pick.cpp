@@ -22,22 +22,29 @@ std::filesystem::path languageDirectory()
 }
 
 nox::l10n::LoadReport pickLanguage(std::string_view configured, const nox::strings::StringTable* csf,
-                                   nox::strings::LegacyCodepage codepage)
+                                   nox::strings::LegacyCodepage codepage,
+                                   nox::strings::CsfLanguageGuess* csfGuess)
 {
     const auto start = std::chrono::steady_clock::now();
     std::string csfLanguage;
     if (csf) {
         const auto g = nox::strings::guessCsfLanguage(*csf, codepage);
         csfLanguage = g.code;
-        SDL_Log("nox.csf's language: %s (%s; %zu words, %.1f%% its own, %.1f%% the next)",
-                g.code.empty() ? "unknown" : g.code.c_str(), g.reason, g.words, g.share * 100.0, g.runnerUp * 100.0);
+        SDL_Log("nox.csf's language: %s (%s; %zu words, %.1f%% its own, %.1f%% the next; %.1f%% Cyrillic, %.1f%% Hangul)",
+                g.code.empty() ? "unknown" : g.code.c_str(), g.reason, g.words, g.share * 100.0, g.runnerUp * 100.0,
+                g.cyrillic * 100.0, g.hangul * 100.0);
+        if (csfGuess) {
+            *csfGuess = g;
+        }
     }
     std::vector<std::string> system;
     int count = 0;
     if (SDL_Locale** locales = SDL_GetPreferredLocales(&count)) {
         for (int i = 0; i < count && locales[i]; ++i) {
             if (locales[i]->language) {
-                system.emplace_back(locales[i]->language);
+                // (with its country: a Traditional Chinese one isn't taken for zh)
+                system.emplace_back(std::string(locales[i]->language) +
+                                    (locales[i]->country ? "_" + std::string(locales[i]->country) : std::string()));
             }
         }
         SDL_free(locales);
@@ -54,9 +61,9 @@ nox::l10n::LoadReport pickLanguage(std::string_view configured, const nox::strin
     if (choice.code == "en") {
         SDL_Log("language: English (%s; have: %s; %.1f ms)", choice.reason.c_str(), have.c_str(), ms);
     } else {
-        SDL_Log("language: %s (%s): lang/%s.txt, %zu entries, %zu errors (%.1f ms)",
+        SDL_Log("language: %s (%s): lang/%s.txt, %zu entries (%zu stale), %zu errors (%.1f ms)",
                 std::string(nox::l10n::languageName(choice.code)).c_str(), choice.reason.c_str(), choice.code.c_str(),
-                report.entries, report.errors.size(), ms);
+                report.entries, report.stale, report.errors.size(), ms);
         for (std::size_t i = 0; i < report.errors.size() && i < 10; ++i) {
             SDL_Log("lang/%s.txt:%s", choice.code.c_str(), report.errors[i].c_str());
         }
@@ -93,7 +100,7 @@ nox::l10n::LoadReport pickLanguageFor(const std::filesystem::path& gameDir)
     return pickLanguage(configured, table ? &*table : nullptr, codepage);
 }
 
-void attachCsfFallback(nox::strings::StringTable& csf)
+void attachCsfFallback(nox::strings::StringTable& csf, const nox::strings::CsfLanguageGuess& csfGuess)
 {
     const std::string language(nox::l10n::language());
     auto fallback = nox::strings::loadCsfFallback(languageDirectory(), language);
@@ -104,8 +111,27 @@ void attachCsfFallback(nox::strings::StringTable& csf)
     for (const auto& [label, entry] : fallback->entries) {
         lacking += csf.find(label) == nullptr ? 1 : 0;
     }
-    SDL_Log("nox.csf: lang/csf_%s.txt: %zu texts for labels a csf may lack, %zu of them this one lacks; %zu errors",
-            language.c_str(), fallback->entries.size(), lacking, fallback->errors.size());
+    const bool csfInLanguage = nox::strings::csfIsInLanguage(csfGuess, language);
+    if (nox::strings::csfFallbackRule(language, csfInLanguage) == nox::strings::CsfFallbackRule::Replace) {
+        // (noxcpp) The csf isn't in this language (the language no install is in, or an install in
+        // another): its texts over the csf's (the speech kept).
+        std::size_t kept = 0;
+        const std::size_t replaced = csf.replaceTexts(*fallback, &kept);
+        SDL_Log("nox.csf: lang/csf_%s.txt: %zu texts, over %zu of the csf's labels (it is %s), %zu for labels it lacks; "
+                "%zu texts left the csf's (their format codes differ); %zu stale; %zu errors",
+                language.c_str(), fallback->entries.size(), replaced,
+                csfGuess.code.empty() ? "in an unknown language" : ("in " + csfGuess.code + ", by its text").c_str(), lacking,
+                kept, fallback->stale, fallback->errors.size());
+    } else {
+        SDL_Log("nox.csf: lang/csf_%s.txt: %zu texts for labels a csf may lack, %zu of them this one lacks; %zu stale; "
+                "%zu errors",
+                language.c_str(), fallback->entries.size(), lacking, fallback->stale, fallback->errors.size());
+    }
+    if (!fallback->genders.empty() || !fallback->forms.empty()) {
+        // (noxcpp) Item names' agreement (strings/item_name.hpp).
+        SDL_Log("lang/csf_%s.txt: %zu nouns' genders, %zu adjectives' forms", language.c_str(), fallback->genders.size(),
+                fallback->forms.size());
+    }
     for (std::size_t i = 0; i < fallback->errors.size() && i < 10; ++i) {
         SDL_Log("lang/csf_%s.txt:%s", language.c_str(), fallback->errors[i].c_str());
     }

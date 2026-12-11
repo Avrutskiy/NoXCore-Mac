@@ -646,7 +646,8 @@ void Spellbook::draw(SDL_Renderer* renderer, const BookContext& ctx, int w, int 
 {
     const float s = Hud::scale(w, h);
     lastHeight_ = static_cast<int>(static_cast<float>(h) / s);
-    particles.draw(renderer, ctx.frame, s, 0, 0, static_cast<float>(w) / s, static_cast<float>(h) / s, true);
+    particles.draw(renderer, ctx.frame, s, 0, 0, static_cast<float>(w) / s, static_cast<float>(h) / s, true,
+                   ctx.between);
     if (!open_) {
         return;
     }

@@ -870,6 +870,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
             // BELOW things (scorch marks, blood, plates) lie under what stands on the floor; the
             // floor's decals under the other BELOW things.
             out.push_back({a->floorDecal ? p.y - MapView::kFloorDecal : a->below ? p.y - MapView::kBelow : p.y, x, y, s, p.x, p.y});
+            out.back().image = app.sprites->indexOf(*image);
             scaled(out.back()); // (and the image drawn over it, below: a copy of this one, its pivot too)
             out.back().bloom = (a->classes & nox::things::ObjectClass::Light) != 0; // light sources bloom
             out.back().light = light;
@@ -916,6 +917,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
                 if (s2) {
                     MapView::SceneSprite second = out.back();
                     second.sprite = s2;
+                    second.image = -1; // (drawn over the body: the body's shadow is the one)
                     if (p.z < 0) {
                         second.clipBottom = y + s2->offsetY + s2->height + p.z;
                     }
@@ -1240,7 +1242,20 @@ void soundLoops(App& app, const std::set<std::uint32_t>& liveCodes)
     app.audio->beginLoops(listener);
     if (app.view) {
         constexpr std::uint64_t kMapObject = 1ull << 32;  // keeps map objects' keys apart from net codes
-        for (const auto& s : app.view->soundSources()) {
+        // Those near enough to be heard (within the furthest range of the map's loops, a unit for
+        // its rounding and one more); any further would get no volume, and a loop not named stops
+        // just as one silenced does. (A listener far off any map: all of them. Those sharing an
+        // extent, one loop's key, always: the last named sets its volume.)
+        int range = 0;
+        for (const std::uint32_t id : app.view->soundIds()) {
+            range = std::max(range, app.audio->loopRange(id));
+        }
+        const auto& sources = app.view->soundSources();
+        const bool all = !(std::abs(listener.x) <= 1e6f && std::abs(listener.y) <= 1e6f);
+        const auto near = all ? std::span<const std::uint32_t>() : app.view->soundsNear(listener.x, listener.y, static_cast<float>(range) + 2);
+        const std::size_t count = all ? sources.size() : near.size();
+        for (std::size_t n = 0; n < count; ++n) {
+            const auto& s = sources[all ? n : near[n]];
             // Live: only the client-loaded ones the server doesn't also send (by extent, or extent with bit 15).
             if (world && (!s.clientLoaded || liveCodes.contains(s.extent) || liveCodes.contains(s.extent | 0x8000))) {
                 continue; // the server sends that one
@@ -1270,12 +1285,16 @@ void soundLoops(App& app, const std::set<std::uint32_t>& liveCodes)
 /// the map's client-loaded lights (ColorLight) plus the drawables the server sent: LIGHT-class
 /// objects, with the server's reported colour and intensity when it sent them, and the glow the
 /// client gives monsters and some enchantments.
-std::vector<LightSource> frameLights(App& app, const std::set<std::uint32_t>& liveCodes)
+std::vector<LightSource> frameLights(App& app, const std::set<std::uint32_t>& liveCodes, const Camera* around)
 {
     std::vector<LightSource> out;
-    const auto frame = app.live ? gameFrame(app)
-                                : static_cast<std::uint32_t>(SDL_GetTicks() * 30 / 1000);
-    for (const auto& ml : app.view->lights()) {
+    const auto frame = app.live ? gameFrame(app) : viewerFrame(app);
+    // The map's lights near enough to count for the light map (its camera's view and margin):
+    // it leaves out any further, in the same order.
+    const Camera lit = around ? *around : app.view3d.worldCamera(app.camera);
+    const auto& lights = app.view->lights();
+    for (const std::uint32_t index : app.view->lightsNear(lit.left(), lit.top(), lit.right(), lit.bottom(), LightMap::kViewMargin)) {
+        const auto& ml = lights[index];
         if (ml.enabled && (!app.live || (ml.clientLoaded && !liveCodes.contains(ml.extent)))) {
             out.push_back(ml.at(frame)); // ColorLights animate their colour and intensity
         }
