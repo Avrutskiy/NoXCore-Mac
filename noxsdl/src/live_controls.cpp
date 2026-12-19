@@ -3,6 +3,7 @@
 // what's under the cursor unless there's no room for it (tryPickup). Moved out of main.cpp as they
 // were; main.cpp routes the input to them.
 #include "app.hpp"
+#include "spell_set_keys.hpp"
 
 #include <algorithm>
 #include <cstdint>
@@ -61,8 +62,8 @@ void talkOrTrade(App& app, bool talk, std::uint16_t netCode)
 }
 
 /// Live: what a control does when its key is pressed (Cli_ProcessControlEvents and its
-/// local actions). The held ones (MoveForward, Action, the map zoom) act every frame instead, in
-/// SDL_AppIterate. Returns whether it did anything.
+/// local actions). The held ones (MoveForward, Action, the map zoom) are read every frame instead,
+/// in SDL_AppIterate (Action sent once a press there). Returns whether it did anything.
 bool liveControl(App& app, std::string_view control)
 {
     auto& client = app.live->client();
@@ -91,6 +92,13 @@ bool liveControl(App& app, std::string_view control)
         }
         last = now;
         selectSpellSet(app, chosen);
+        return true;
+    }
+    if (const auto set = spellsetkeys::setOf(control)) {
+        // (noxcpp) Select Spell Set 1-5: that set at once (spell_set_keys.hpp).
+        if (spellsetkeys::directPick(isWarrior(app), app.barsExpanded, app.spellSetTapMs, app.spellSetTapped)) {
+            selectSpellSet(app, *set);
+        }
         return true;
     }
     if (control == "PlaceTrapBomber") {
@@ -233,6 +241,21 @@ bool liveControl(App& app, std::string_view control)
     return false;
 }
 
+/// (noxcpp) A key, mouse button or wheel step no binding has: Select Spell Set N's when it's that
+/// set's key (noxcore.cfg's, spell_set_keys.hpp), run as its binding would be. False: not one.
+bool spellSetKey(App& app, std::uint32_t code)
+{
+    if (!app.input) {
+        return false;
+    }
+    const auto set = spellsetkeys::setForKey(code, app.spellSetKeys, app.input->config(), app.macros);
+    if (!set) {
+        return false;
+    }
+    liveControls(app, {std::string(spellsetkeys::kControls[static_cast<std::size_t>(*set)])});
+    return true;
+}
+
 /// The controls a key or button press fired; whether there were any (a bound key does nothing
 /// else). ToggleQuitMenu (Escape) opens the in-game menu, which then has the input.
 bool liveControls(App& app, const std::vector<std::string>& controls)
@@ -288,7 +311,7 @@ bool liveControls(App& app, const std::vector<std::string>& controls)
         }
         app.quitMenu->toggle();
         app.running = false;
-        app.live->client().setAttack(false);
+        app.live->client().holdAction(false);
         app.live->client().move(std::nullopt);
         if (app.input) {
             app.input->releaseAll();

@@ -31,7 +31,7 @@ enum class ItemColours { None, Weapon, Armor };
 enum class DrawFn : std::uint8_t {
     Other, Door, NPC, Maiden, Monster, Flag, Slave, PressurePlate, Harpoon,
     Magic, MagicMissile, Pixie, SpiderSpit, PlayerWaypoint, Arrow, WeakArrow, LevelUp, OblivionUp, BlueRain,
-    Boulder, MonsterGenerator, Glyph,
+    Boulder, MonsterGenerator, Glyph, StaticRandom,
 };
 
 /// The CLIENTUPDATE functions the effects run, named once like DrawFn (from TypeArt::clientUpdate:
@@ -101,10 +101,12 @@ struct TypeArt {
     /// them, 0 to 30 high without a ZSIZE line.
     pick::Shape hover;
     /// What its name says to the 3D view (view3d.hpp): "Shadow" or "Bridge" in it (laid in the
-    /// floor), "Obelisk" (a box), "Shield" (held on the left).
+    /// floor), "Obelisk" (a box), "Shield" (held on the left), "Barrel", "Column" or "Pillar"
+    /// (a round one stands as a column).
     bool nameShadowOrBridge = false;
     bool nameObelisk = false;
     bool nameShield = false;
+    bool nameRound = false;
 };
 
 /// A door's leaf for each of its 32 angles (the exe's table): from the door's position to this
@@ -135,6 +137,10 @@ struct Pose {
     double animStart = 0;       ///< game frame the current state began (one-shot animations)
     bool enabled = true;        ///< ConditionalAnimateDraw: on, its first animation; off, its second
     std::uint32_t xStatus = 0;  ///< AnimateStateDraw: which state's animation (MSG_REPORT_X_STATUS)
+    /// MonsterDraw, a live drawable's state (the server's): one its type has no art for draws
+    /// nothing, as the game's MonsterDraw (a frog or a wasp lying dead: no DEAD art, gone once its
+    /// DIE has played). Off (the previews', which have no state): the first state with art.
+    bool serverState = false;
     /// A script mode's animation's share gone (nox.playAnim: 0-1): the frame at that share of the
     /// animation's frames, whatever its playback. Negative: none (by its playback).
     float share = -1;
@@ -166,8 +172,9 @@ const nox::things::ImageRef* pickImage(const TypeArt& art, const Pose& pose);
 const nox::things::ImageRef* overImage(const TypeArt& art, const Pose& pose);
 
 /// The image the scene draws a map object with (MapView::drawScene and the 3D view alike): its
-/// door angle, slave frame or animation, else its still (which `art` must have); null for
-/// nothing this frame (an AnimateStateDraw state without frames).
+/// door angle, slave frame or animation, a StaticRandomDraw's image by `frame` (MapView's pick at
+/// load, or the server's), else its still (which `art` must have); null for nothing this frame
+/// (an AnimateStateDraw state without frames).
 const nox::things::ImageRef* mapObjectImage(const TypeArt& art, std::uint32_t extent, std::optional<std::uint8_t> doorAngle,
                                             std::optional<std::uint8_t> frame, bool enabled, std::uint32_t xStatus,
                                             double xStatusSince, double time);

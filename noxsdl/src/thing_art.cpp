@@ -83,6 +83,7 @@ DrawFn drawFnOf(std::string_view name)
         {"BoulderDraw", DrawFn::Boulder},
         {"MonsterGeneratorDraw", DrawFn::MonsterGenerator},
         {"GlyphDraw", DrawFn::Glyph},
+        {"StaticRandomDraw", DrawFn::StaticRandom},
     };
     for (const auto& [n, fn] : kNames) {
         if (n == name) {
@@ -240,10 +241,14 @@ const nox::things::ImageRef* pickImage(const TypeArt& art, const Pose& pose)
         }
         break;
     case DrawKind::Monster: {
-        // The pose's state, else the first state the type has art for.
+        // The pose's state; a live drawable's without art for it nothing (Pose::serverState), anything
+        // else the first state the type has art for.
         const auto* state = pose.animState < d.monsterStates.size() && d.monsterStates[pose.animState]
                                 ? &*d.monsterStates[pose.animState]
                                 : nullptr;
+        if (!state && pose.serverState) {
+            return nullptr;
+        }
         for (std::size_t i = 0; !state && i < d.monsterStates.size(); ++i) {
             if (d.monsterStates[i]) {
                 state = &*d.monsterStates[i];
@@ -306,6 +311,9 @@ const nox::things::ImageRef* mapObjectImage(const TypeArt& art, std::uint32_t ex
     }
     if (frame && art.drawFn == DrawFn::Slave && !images.empty()) {
         return &images[*frame % images.size()]; // image[AnimFrameSlave]
+    }
+    if (frame && art.drawFn == DrawFn::StaticRandom && !images.empty()) {
+        return &images[*frame % images.size()]; // image[AnimFrameSlave]: its pick at load, or the server's
     }
     const DrawKind kind = art.draw.kind;
     if (kind == DrawKind::Animate || kind == DrawKind::Conditional || kind == DrawKind::AnimateState) {
@@ -495,6 +503,8 @@ const std::optional<TypeArt>& ThingArt::entry(std::string_view name)
                 a.nameShadowOrBridge = a.name.find("Shadow") != std::string::npos || a.name.find("Bridge") != std::string::npos;
                 a.nameObelisk = a.name.find("Obelisk") != std::string::npos;
                 a.nameShield = a.name.find("Shield") != std::string::npos;
+                a.nameRound = a.name.find("Barrel") != std::string::npos || a.name.find("Column") != std::string::npos ||
+                              a.name.find("Pillar") != std::string::npos;
                 // Kept if it draws anything, gives light (ColorLight has no image) or makes
                 // effects (TeleportWake draws nothing itself; LevelUpDraw and the like draw
                 // effects rather than an image).

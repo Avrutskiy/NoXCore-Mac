@@ -15,6 +15,7 @@
 #include "noxcore/map/objects.hpp"
 #include "noxcore/map/xfer.hpp"
 #include "noxcore/things/object_class.hpp"
+#include "noxcore/util/random.hpp"
 #include "noxcore/video/tile_edges.hpp"
 
 #include <algorithm>
@@ -332,6 +333,17 @@ void MapView::loadObjects(const nox::map::MapFile& map)
         }
         Object object{header.x, header.y, header.extent, a, std::nullopt};
         object.enabled = (flags & kObjectEnabled) != 0; // the server may turn it on later
+        object.dead = (flags & 0x8000u) != 0;
+        if (a->drawFn == DrawFn::StaticRandom && !a->draw.images.empty()) {
+            // StaticRandomDraw: one of its images at random, picked as the game makes the drawable
+            // (Math_RandIntVisual(0, images - 1)) and kept; a frame the server sends replaces it.
+            const auto [pick, fresh] = randomPicks_.try_emplace(header.extent, std::uint8_t{0});
+            if (fresh) {
+                const int last = static_cast<int>(std::min<std::size_t>(a->draw.images.size(), 256)) - 1;
+                pick->second = static_cast<std::uint8_t>(nox::util::uniform_int_distribution<int>(0, last)(visualRng_));
+            }
+            object.frame = pick->second;
+        }
         // Its state as the map has it (spriteLoadFromMap: the drawable's flags & 0xFFFFFFA1 |
         // the record's, all of it; those flags start as its type's, taken as 0): a saved game's
         // opened chest, a broken crate, as they were.
@@ -425,12 +437,16 @@ void MapView::indexObjects()
     namespace oc = nox::things::ObjectClass;
     constexpr std::uint32_t kUseable = 0x80; // IMMOBILE's SUBCLASS USEABLE
     doorObjects_.clear();
+    doorByCode_.clear();
     shadowObjects_.clear();
     useableObjects_.clear();
+    staticsSeen_ = {};
+    doorAnglesSeen_ = {};
     for (std::size_t i = 0; i < objects_.size(); ++i) {
         const Object& o = objects_[i];
         if (o.doorAngle) {
             doorObjects_.push_back(i);
+            doorByCode_.emplace_back(static_cast<std::uint16_t>((o.extent & 0x7FFF) | 0x8000), static_cast<std::uint32_t>(i));
         }
         if (o.art->shadow) {
             shadowObjects_.push_back(i);
@@ -439,6 +455,7 @@ void MapView::indexObjects()
             useableObjects_.push_back(i);
         }
     }
+    std::ranges::sort(doorByCode_);
     lightByExtent_.clear();
     for (std::size_t i = 0; i < lights_.size(); ++i) {
         lightByExtent_.try_emplace(lights_[i].extent, i); // (the first with an extent)
@@ -447,6 +464,63 @@ void MapView::indexObjects()
     for (std::size_t i = 0; i < sounds_.size(); ++i) {
         soundsByExtent_[sounds_[i].extent].push_back(i);
     }
+    // Where they stand (objects never move: setStatics and setDoorAngles change their state).
+    objectGrid_.build(objects_.size(), [&](std::size_t i) { return std::pair{objects_[i].x, objects_[i].y}; });
+    shadowGrid_.build(shadowObjects_.size(), [&](std::size_t k) { return std::pair{objects_[shadowObjects_[k]].x, objects_[shadowObjects_[k]].y}; });
+    lightGrid_.build(lights_.size(), [&](std::size_t i) { return std::pair{lights_[i].light.x, lights_[i].light.y}; });
+    // (Sources sharing an extent share one loop, Audio::loop's key, whose volume the last of them
+    // named sets: each is found wherever it stands, so all are named in the list's order as a walk
+    // of them all names them.)
+    soundGrid_.build(
+        sounds_.size(), [&](std::size_t i) { return std::pair{sounds_[i].x, sounds_[i].y}; },
+        [&](std::size_t i) { return soundsByExtent_.find(sounds_[i].extent)->second.size() > 1; });
+    // sightBlockers' numbering: which shadow objects give a blocker (a door but a gate, a box, a
+    // circle: as sightBlockers asks), and how far any reaches from its place.
+    constexpr std::uint32_t kGate = 4;
+    shadowBlockersBefore_.assign(shadowObjects_.size() + 1, 0);
+    shadowBlockerExtents_.clear();
+    shadowReach_ = 0;
+    for (std::size_t k = 0; k < shadowObjects_.size(); ++k) {
+        const Object& o = objects_[shadowObjects_[k]];
+        const bool door = (o.art->classes & oc::Door) != 0;
+        const bool gives = door ? !(o.art->subclasses & kGate) : (o.art->extentBox || o.art->extentRadius > 0);
+        shadowBlockersBefore_[k + 1] = shadowBlockersBefore_[k] + (gives ? 1 : 0);
+        if (gives) {
+            shadowBlockerExtents_.emplace_back(o.extent, static_cast<std::uint32_t>(k));
+            // (A door's leaf reaches 32 from its hinge, the sight's own test 32 more; a box's corners
+            // no further than its width and height.)
+            const float reach =
+                door ? 64.0f : o.art->extentBox ? std::abs(o.art->extentWidth) + std::abs(o.art->extentHeight) : o.art->extentRadius;
+            shadowReach_ = std::max(shadowReach_, reach);
+        }
+    }
+    std::ranges::sort(shadowBlockerExtents_);
+    lightsReach_ = 0;
+    for (const auto& l : lights_) {
+        lightsReach_ = std::max(lightsReach_, l.light.reach);
+    }
+    soundIds_.clear();
+    for (const auto& s : sounds_) {
+        if (s.soundId && std::ranges::find(soundIds_, *s.soundId) == soundIds_.end()) {
+            soundIds_.push_back(*s.soundId);
+        }
+    }
+}
+
+std::span<const std::uint32_t> MapView::lightsNear(float left, float top, float right, float bottom, float margin) const
+{
+    const float m = margin + lightsReach_ + 1;
+    lightGrid_.find(left - m, top - m, right + m, bottom + m, lightsFound_);
+    return lightsFound_;
+}
+
+void MapView::tilesNear(float left, float top, float right, float bottom) const
+{
+    if (tileGridStale_ || tileGrid_.size() != tiles_.size()) {
+        tileGrid_.build(tiles_.size(), [&](std::size_t i) { return std::pair{tiles_[i].x, tiles_[i].y}; });
+        tileGridStale_ = false;
+    }
+    tileGrid_.find(left, top, right, bottom, near_);
 }
 
 // A light the map places (CLASS LIGHT objects); InvisibleLightXfer lights (ColorLight and friends) carry
@@ -542,9 +616,18 @@ LightSource MapView::MapLight::at(std::uint32_t frame) const
     return out;
 }
 
-void MapView::setStatics(const std::map<std::uint16_t, nox::client::StaticObjectState>& statics)
+bool MapView::applyAll(LogSeen& seen, const nox::client::ChangeLog& log)
 {
-    for (const auto& [extent, s] : statics) {
+    const bool all = seen.id != log.id() || seen.count > log.keys().size();
+    seen.id = log.id();
+    return all;
+}
+
+void MapView::setStatics(const std::map<std::uint16_t, nox::client::StaticObjectState>& statics, const nox::client::ChangeLog& changed)
+{
+    // Each extent's state goes to its own object, sounds and light, whatever else is applied, and
+    // applying one again changes nothing: all of them, or those written since the last call.
+    const auto apply = [&](std::uint16_t extent, const nox::client::StaticObjectState& s) {
         const auto it = objectIndex_.find(extent);
         Object* o = it == objectIndex_.end() ? nullptr : &objects_[it->second];
         if (o) {
@@ -574,7 +657,21 @@ void MapView::setStatics(const std::map<std::uint16_t, nox::client::StaticObject
                 light->color = Rgb{(*s.lightColor)[0], (*s.lightColor)[1], (*s.lightColor)[2]};
             }
         }
+    };
+    const std::size_t from = staticsSeen_.count;
+    if (applyAll(staticsSeen_, changed)) {
+        for (const auto& [extent, s] : statics) {
+            apply(extent, s);
+        }
+    } else {
+        const auto keys = changed.keys();
+        for (std::size_t k = from; k < keys.size(); ++k) {
+            if (const auto it = statics.find(keys[k]); it != statics.end()) {
+                apply(it->first, it->second);
+            }
+        }
     }
+    staticsSeen_.count = changed.keys().size();
 }
 
 void MapView::drawPlate(SDL_Renderer* renderer, const Camera& camera, const Object& o) const
@@ -621,42 +718,98 @@ void MapView::drawPlate(SDL_Renderer* renderer, const Camera& camera, const Obje
     }
 }
 
-void MapView::setDoorAngles(const std::map<std::uint16_t, std::uint8_t>& angles)
+void MapView::setDoorAngles(const std::map<std::uint16_t, std::uint8_t>& angles, const nox::client::ChangeLog& changed)
 {
     bool turned = false;
-    for (const std::size_t i : doorObjects_) {
-        Object& o = objects_[i];
-        // Static objects' net codes are their extent with bit 15 set.
-        if (const auto it = angles.find(static_cast<std::uint16_t>((o.extent & 0x7FFF) | 0x8000)); it != angles.end()) {
-            const auto angle = static_cast<std::uint8_t>(it->second & 31);
-            turned = turned || *o.doorAngle != angle;
-            o.doorAngle = angle;
+    const auto turn = [&](Object& o, std::uint8_t value) {
+        const auto angle = static_cast<std::uint8_t>(value & 31);
+        turned = turned || *o.doorAngle != angle;
+        o.doorAngle = angle;
+    };
+    const std::size_t from = doorAnglesSeen_.count;
+    if (applyAll(doorAnglesSeen_, changed)) {
+        for (const std::size_t i : doorObjects_) {
+            Object& o = objects_[i];
+            // Static objects' net codes are their extent with bit 15 set.
+            if (const auto it = angles.find(static_cast<std::uint16_t>((o.extent & 0x7FFF) | 0x8000)); it != angles.end()) {
+                turn(o, it->second);
+            }
+        }
+    } else {
+        // (Only the doors with a code written since: each takes its code's angle, as above.)
+        const auto keys = changed.keys();
+        for (std::size_t k = from; k < keys.size(); ++k) {
+            const auto it = angles.find(keys[k]);
+            if (it == angles.end()) {
+                continue;
+            }
+            const auto [lo, hi] = std::equal_range(doorByCode_.begin(), doorByCode_.end(), std::pair{keys[k], 0u},
+                                                   [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (auto d = lo; d != hi; ++d) {
+                turn(objects_[d->second], it->second);
+            }
         }
     }
+    doorAnglesSeen_.count = changed.keys().size();
     if (turned) {
         listDoors();
     }
 }
 
-void MapView::sightBlockers(std::vector<SightMap::Blocker>& out, const std::set<std::uint32_t>* liveCodes) const
+void MapView::sightBlockers(std::vector<SightMap::Blocker>& out, const std::set<std::uint32_t>* liveCodes,
+                            const std::array<float, 4>* area) const
 {
     constexpr std::uint32_t kGate = 4; // the GATE subclass: bars you see through
-    for (const std::size_t i : shadowObjects_) {
+    const auto add = [&](std::size_t i, std::int32_t id) {
         const Object& o = objects_[i];
-        if (liveCodes && liveCodes->contains(o.extent)) {
-            continue;
-        }
         const std::uint32_t key = SightMap::mapKey(i);
         if (o.art->classes & nox::things::ObjectClass::Door) {
             if (!(o.art->subclasses & kGate)) {
                 const SDL_Point leaf = doorLeaf(o.doorAngle.value_or(0));
-                out.push_back({o.x, o.y, o.x + static_cast<float>(leaf.x), o.y + static_cast<float>(leaf.y), 0, 0, 0, key});
+                out.push_back({o.x, o.y, o.x + static_cast<float>(leaf.x), o.y + static_cast<float>(leaf.y), 0, 0, 0, key, id});
             }
         } else if (o.art->extentBox) {
-            out.push_back({o.x, o.y, o.x, o.y, 0, o.art->extentWidth, o.art->extentHeight, key});
+            out.push_back({o.x, o.y, o.x, o.y, 0, o.art->extentWidth, o.art->extentHeight, key, id});
         } else if (o.art->extentRadius > 0) {
-            out.push_back({o.x, o.y, o.x, o.y, o.art->extentRadius, 0, 0, key});
+            out.push_back({o.x, o.y, o.x, o.y, o.art->extentRadius, 0, 0, key, id});
         }
+    };
+    if (!area) {
+        for (const std::size_t i : shadowObjects_) {
+            if (liveCodes && liveCodes->contains(objects_[i].extent)) {
+                continue;
+            }
+            add(i, -1);
+        }
+        return;
+    }
+    // Only those near the area, each numbered as its place among all of them would be: the
+    // blockers before ours (the live ones), then the shadow objects before it that give one, less
+    // those the server sends (liveShadow_: their places, ascending).
+    const auto first = static_cast<std::uint32_t>(out.size());
+    liveShadow_.clear();
+    if (liveCodes) {
+        for (const std::uint32_t code : *liveCodes) {
+            const auto [lo, hi] = std::equal_range(shadowBlockerExtents_.begin(), shadowBlockerExtents_.end(), std::pair{code, 0u},
+                                                   [](const auto& a, const auto& b) { return a.first < b.first; });
+            for (auto it = lo; it != hi; ++it) {
+                liveShadow_.push_back(it->second);
+            }
+        }
+        std::ranges::sort(liveShadow_);
+    }
+    const float m = shadowReach_ + 2;
+    shadowGrid_.find((*area)[0] - m, (*area)[1] - m, (*area)[2] + m, (*area)[3] + m, near_);
+    std::size_t sent = 0; // (liveShadow_ before the one at hand)
+    for (const std::uint32_t k : near_) {
+        const std::size_t i = shadowObjects_[k];
+        if (liveCodes && liveCodes->contains(objects_[i].extent)) {
+            continue;
+        }
+        while (sent < liveShadow_.size() && liveShadow_[sent] < k) {
+            ++sent;
+        }
+        add(i, static_cast<std::int32_t>(first + shadowBlockersBefore_[k] - static_cast<std::uint32_t>(sent)));
     }
 }
 
@@ -675,10 +828,15 @@ void MapView::setWallState(const std::set<std::uint16_t>& destroyed, const std::
                            const std::vector<std::pair<std::pair<int, int>, nox::map::Wall>>& magic)
 {
     // The walls standing (wall_grid.hpp's standingWalls: the tests check the grid on its list).
+    if (wallByKey_.empty()) {
+        wallByKey_.assign(0x10000, -1);
+    }
+    for (const auto& w : walls_) {
+        wallByKey_[wallKey(w.x, w.y)] = -1; // (the old list's cells cleared)
+    }
     standingWalls(mapWalls_, breakable_, secret_, destroyed, opened, closed, magic, walls_, breakableStanding_);
-    wallByKey_.clear();
     for (std::size_t i = 0; i < walls_.size(); ++i) {
-        wallByKey_[wallKey(walls_[i].x, walls_[i].y)] = i; // (a later wall in a cell over an earlier)
+        wallByKey_[wallKey(walls_[i].x, walls_[i].y)] = static_cast<std::int32_t>(i); // (a later wall in a cell over an earlier)
     }
     // (The only place walls_ changes: a map loaded, setWalls, and every change the server sends.)
     wallGrid_.build(walls_);
@@ -695,6 +853,7 @@ void MapView::setTile(int gx, int gy, const nox::map::FloorTile* tile)
     }
     const std::int32_t key = keyOf(gx, gy);
     const auto it = tileIndex_.find(key);
+    tileGridStale_ = true; // (tiles_ changes below)
     // HD water's look over the tiles (once scanned): this place's water taken out, and put back
     // below; the anchor learnt again only if a tile of the water floor's own came or went.
     std::optional<water::Coverage::Tile> before;
@@ -1062,6 +1221,10 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
         if (!pendingHideWalls_.empty() && pendingHideWalls_.contains(wallKey(w.x, w.y))) {
             continue; // (a session's pending edit has the cell)
         }
+        if (sight) {
+            // Seen for the minimap once the game's sight reaches it, drawn or not (drawBlack).
+            seenWalls_.sightReached(sight->region(), w.x, w.y);
+        }
         if (w.material < things_.walls.size() && (things_.walls[w.material].flags & 4)) {
             items.push_back({seeThroughKey(w), &w, nullptr, nullptr});
         } else if (isFront(w)) {
@@ -1114,7 +1277,10 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
     };
     // The game frame Fade Objects' sort and fade go by (client/fade.hpp).
     const auto frame = static_cast<std::uint32_t>(std::max(time_, 0.0));
-    for (std::size_t index = 0; index < objects_.size(); ++index) {
+    // (The objects near the view from the object grid: those a walk of them all keeps, in its order.)
+    objectGrid_.find(camera.left() - kMargin - 1, camera.top() - kMargin - 1, camera.right() + kMargin + 1,
+                     camera.bottom() + kMargin + 1, near_);
+    for (const std::size_t index : near_) {
         const Object& o = objects_[index];
         if ((o.art->classes & nox::things::ObjectClass::Fire) && !o.enabled) {
             // A disabled drawable is hidden only when its class has FIRE (an
@@ -1153,8 +1319,14 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
         // drawn with the floor: a cave lift's stone ring) before the other BELOW things (its
         // pit, drawn over it). Wall hangings (AIRBORNE + NO_COLLIDE: shields, banners) aren't
         // sorted at all: the exe draws them after the back walls, before everything else (the
-        // hangings' own list), in the order they come.
-        items.push_back({sortKey(*o.art, o.y, o.plate.has_value()), nullptr, &o, nullptr, alpha});
+        // hangings' own list), in the order they come. A door goes by our side of its leaf.
+        float key = sortKey(*o.art, o.y, o.plate.has_value());
+        if ((o.art->classes & nox::things::ObjectClass::Door) && o.doorAngle) {
+            const SDL_Point leaf = doorLeaf(*o.doorAngle);
+            key = scene::doorSortKey(o.x, o.y, leaf.x, leaf.y, sortSelf_.has_value(), sortSelf_ ? sortSelf_->x : 0,
+                                     sortSelf_ ? sortSelf_->y : 0);
+        }
+        items.push_back({key, nullptr, &o, nullptr, alpha});
     }
     // A session's pending client-only things, where their point is in sight.
     for (const Object& o : pendingObjects_) {
@@ -1251,6 +1423,10 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
             front = !pending && frontWall(w, camera.x, camera.y);
         }
         front = front && translucentFrontWalls_;
+        if (!pending && !prepare) {
+            // For the minimap (drawWalls sets wall byte 0xC), even when it has no image to draw.
+            seenWalls_.drawn(wallKey(w.x, w.y));
+        }
         // (A variant the direction drawn doesn't have: its image is empty, nothing drawn.)
         const auto* images = wallImages(things_.walls[w.material], dir, w.variant);
         if (!images) {
@@ -1266,9 +1442,6 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
         if (prepare) {
             sprites.get(image.image);
             return;
-        }
-        if (!pending) {
-            seenWalls_.drawn(wallKey(w.x, w.y)); // for the minimap (drawWalls sets wall byte 0xC)
         }
         if (const Sprite* s = sprites.get(image.image)) {
             // Lit from the cell's centre (drawWalls: 23x + 11, 23y + 11).
@@ -1814,7 +1987,10 @@ bool MapView::prefetchFloor(const Camera& camera, SpriteCache& sprites)
     const bool water = scanWater(sprites);
     constexpr float kAhead = 2 * kCell; // (as drawTiles asks ahead)
     bool pending = false;
-    for (const auto& t : tiles_) {
+    tilesNear(camera.left() - kAhead - kCell - 1, camera.top() - kAhead - kCell - 1, camera.right() + kAhead + 1,
+              camera.bottom() + kAhead + 1);
+    for (const std::uint32_t index : near_) {
+        const Tile& t = tiles_[index];
         if (!cellInView(t.x, t.y, camera, kAhead)) {
             continue;
         }
@@ -1835,7 +2011,9 @@ bool MapView::prefetchOriginals(const Camera& camera, SpriteCache& sprites, std:
         return x >= camera.left() - margin && x <= camera.right() + margin && y >= camera.top() - margin &&
                y <= camera.bottom() + margin;
     };
-    for (const auto& t : tiles_) {
+    tilesNear(camera.left() - kCell - 1, camera.top() - kCell - 1, camera.right() + 1, camera.bottom() + 1);
+    for (const std::uint32_t index : near_) {
+        const Tile& t = tiles_[index];
         if (!cellInView(t.x, t.y, camera)) {
             continue;
         }
@@ -1858,7 +2036,9 @@ bool MapView::prefetchOriginals(const Camera& camera, SpriteCache& sprites, std:
     // The walls (both of a piece's slots: which is drawn depends on the eye) and the things, with
     // a margin for how far their pictures reach from where they stand.
     constexpr float kReach = 160;
-    for (const auto& w : walls_) {
+    wallGrid_.findAround(camera.left(), camera.top(), camera.right(), camera.bottom(), kReach, wallsNear_);
+    for (const std::uint32_t wallIndex : wallsNear_) {
+        const auto& w = walls_[wallIndex];
         if (w.material >= things_.walls.size() || !inView(w.x * kWallCell, w.y * kWallCell, kReach)) {
             continue;
         }
@@ -1881,7 +2061,10 @@ bool MapView::prefetchOriginals(const Camera& camera, SpriteCache& sprites, std:
             }
         }
     }
-    for (const Object& o : objects_) {
+    objectGrid_.find(camera.left() - kReach - 1, camera.top() - kReach - 1, camera.right() + kReach + 1,
+                     camera.bottom() + kReach + 1, near_);
+    for (const std::uint32_t objectIndex : near_) {
+        const Object& o = objects_[objectIndex];
         if (o.plate || !o.art || !inView(o.x, o.y, kReach)) {
             continue;
         }
@@ -1970,7 +2153,11 @@ void MapView::drawTiles(SDL_Renderer* renderer, const Camera& camera, SpriteCach
     auto& soon = soonTiles_;
     missed.clear();
     soon.clear();
-    for (const auto& t : tiles_) {
+    // (The tiles near the view from the tile grid: those a walk of them all keeps, in its order.)
+    tilesNear(camera.left() - ahead - kCell - 1, camera.top() - ahead - kCell - 1, camera.right() + ahead + 1,
+              camera.bottom() + ahead + 1);
+    for (const std::uint32_t index : near_) {
+        const Tile& t = tiles_[index];
         if (!cellInView(t.x, t.y, camera, ahead)) {
             continue;
         }
@@ -2186,7 +2373,7 @@ std::optional<MapView::Useable> MapView::useableAt(float cx, float cy, const Sig
     std::optional<Useable> best;
     for (const std::size_t index : useableObjects_) {
         const Object& o = objects_[index];
-        if (!o.enabled) {
+        if (!o.enabled || o.dead) {
             continue;
         }
         if (!underCursor(*o.art, o.x, o.y, 0, cx, cy) || !objectSeen(index, sight)) {
@@ -2194,7 +2381,7 @@ std::optional<MapView::Useable> MapView::useableAt(float cx, float cy, const Sig
         }
         const float depth = hoverDepth(*o.art, o.y, 0);
         if (!best || depth > best->depth) {
-            best = Useable{o.extent, o.x, o.y, depth, o.art};
+            best = Useable{o.extent, o.x, o.y, depth, o.art, o.xStatus};
         }
     }
     return best;

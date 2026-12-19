@@ -365,21 +365,21 @@ Options switch unless noted.
   - the column test doesn't cut a wall where its base is hidden only by the wall's own arms (the
     nearest occluder in that direction is the same cell): a corner turning away behind its front
     arm is drawn whole, not cut through its pillar at its hidden half;
-  - nor a see-over wall (WALL flag 1 off) where only a sight-blocking object hides its base: the
-    see-over walls behind a door's leaf are drawn whole over the door's dark wedge (the floor and
-    the things behind the door stay hidden). "Only" is checked against the same sight worked out
-    without the objects (2026-11-22): a base that a wall hides as well stays hidden. Before, the
-    object being the nearest occluder was enough, so every fence or cage anywhere in an object's
-    wedge was drawn, floating in the dark past the room's walls (a Hardcore Warrior player's cages,
-    seen past a wall from beside a pillar);
+  - (withdrawn) a see-over wall (WALL flag 1 off) whose base only a sight-blocking object hid was
+    once drawn whole over the object's dark wedge: doors' leaves from 2026-10-14, pillars and
+    other objects too, checked from 2026-11-22 against the same sight worked
+    out without the objects. Fences and cages were then drawn floating in the dark past a closed
+    double door (wiz02b), and earlier past a room's wall beside a pillar (a Hardcore Warrior
+    player's cages). On 2026-12-18 the owner had walls behind objects go back to the original's
+    rule: no object excuses a wall, so a door's leaf, a pillar or any other sight blocker cuts or
+    hides the walls past it exactly as the classic culling does (and the sight without the
+    objects is no longer worked out);
   - a flat base (direction 2) is walked column by column like the sloped ones, so the game's quirk
     of drawing one wholly before a span from that span on is gone.
   Still the game's: which walls are reached at all (walls behind other walls stay hidden, and so do
   their cuts at other occluders' shadow edges), a junction drawn as the direction its seen arms
   make, the half images of directions 8 / 10. Walls drawn just off the screen are marked seen for
-  the map as drawn walls are. Cost: a second sweep a frame, some 0.04 ms at 240 walls, and a third
-  (the grown view's walls without the objects) in a frame with sight-blocking objects and a see-over
-  wall in view.
+  the map as drawn walls are. Cost: a second sweep a frame, some 0.04 ms at 240 walls.
 - **Fade Objects** (nox.cfg FadeObjects, on by default as the game's fast-machine default;
   2026-10-14): the rule is the exe's (noxcore client/fade.hpp: the scene sort for the general
   list, CliNet_OnPacket's MSG_OBJECT_IN_SHADOWS keeping the drawable gameFPS frames, the generic
@@ -1003,6 +1003,35 @@ The decisions are in `noxsdl/src/menu_rules.hpp`.
   buttons when they're buttons alone (`actionButtonsFor`).
 - **Why:** the owner's call on a Hardcore Warrior player's report (a warrior on a controller).
 - **Revert:** drop the mapping in `padPress` and the `TitleFor` / `actionButtonsFor` calls.
+
+### VD-88: An item held while the inventory closes up is filed anew when let go (owner approved 2026-12-18)
+
+- **Vanilla:** a dragged item let go anywhere but another cell goes back to the cell it was taken
+  from; a cell that has meanwhile taken another type (the grid closed up as something else went,
+  or a pickup filed into it) refuses it, and the item stays out of the grid: carried but unseen,
+  and food or a potion leaves its bottle slot showing it with nothing to use (OB-444).
+- **Ours (`noxsdl/src/inventory.cpp` `Inventory::putBack`, `InventoryGrid::putBack`):** refused
+  there, it's filed anew as a pickup is (the first stack of its type with room, else the first
+  empty cell), and food re-picks the bottle slots. Local only: nothing new is sent.
+- **Why:** the owner's call on a player report of a potion slot stuck on a potion no longer shown.
+- **Revert:** in `Inventory::putBack`, put it back at its cell only (`InventoryGrid::put`), for the
+  mouse's drags.
+
+### VD-87: Select Spell Set 1-5 pick a spell set directly (owner request 2026-12-17)
+
+- **Vanilla:** a spell set is chosen with Previous / Next Spell Set, or Select Spell Set's taps (one
+  tap the first set, each further tap within half a second the next).
+- **Ours (`noxsdl/src/spell_set_keys.hpp`, `live_controls.cpp`):** five more controls, Select Spell
+  Set 1 to 5, each choosing its set at once, with the same limits as Select Spell Set (nothing for a
+  warrior, nor while all five sets are shown); Select Spell Set's next tap starts again from the
+  first set. None has a key by default (1-5 stay the spell slots). Options' Input Config lists them
+  under Select Spell Set; their keys are kept in noxcore.cfg (`SelectSpellSet1Key = K` ... `None`
+  for no key), never in nox.cfg, which the original game also reads and would refuse with a control
+  it doesn't know. A key works only while no binding, chat macro or mod hotkey has it. On a
+  controller they are actions on the Controller screen (noxcore_controller.cfg), no button by
+  default. Local only: nothing new is sent.
+- **Why:** the owner asked for a key per spell set.
+- **Revert:** drop the five controls (`spellsetkeys`) and their Input Config rows.
 
 ### VD-86: A solo save whose host inventory window doesn't match the server's writes the server's order (owner approved 2026-11-28)
 

@@ -11,8 +11,9 @@
 //     QuickCurePoison = LT + DpadUp   (the modifier's layer: held LT, then the button)
 //     ToggleConsole = None     (no button)
 //
-// An action is one of the game's controls (nox.cfg's: InvokeSlot1-5, Action, Jump, QuickHealth...)
-// or one the pad alone has (PadAction: Interact, TargetNext, Modifier, the menus').
+// An action is one of the game's controls (nox.cfg's: InvokeSlot1-5, Action, Jump, QuickHealth...),
+// one of NoX Core's own (Select Spell Set 1-5: spell_set_keys.hpp; no button by default), or one the
+// pad alone has (PadAction: Interact, TargetNext, Modifier, the menus').
 // An action may have several lines (several buttons); one the file doesn't name keeps its default
 // buttons; a line the file has that isn't understood is kept as it is and written back. The first
 // name of a "X + Y" pair is the modifier as the file was written; the pair binds Y on the
@@ -87,6 +88,7 @@ enum class PadAction : std::uint8_t {
     MenuBack,       ///< the menus' B / Start: Escape
     TabPrevious,    ///< a window's tab before
     TabNext,        ///< and after
+    ModWindows,     ///< (noxcpp) onto a mod's windows and off them (pad/pad_mod_windows.hpp)
     Count,
 };
 inline constexpr std::size_t kPadActionCount = static_cast<std::size_t>(PadAction::Count);

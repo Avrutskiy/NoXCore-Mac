@@ -87,6 +87,7 @@
 #include "spell_chant.hpp"
 #include "subtitles.hpp"
 #include "spell_limits.hpp"
+#include "spell_set_keys.hpp"
 #include "spellbook.hpp"
 #include "sprite_cache.hpp"
 #include "summon_window.hpp"
@@ -501,6 +502,7 @@ struct App {
     pad::PromptCache padPrompts;       ///< the HUD's pad prompts, made again when the config or the pad changes
     pad::RumbleWatch padRumble;        ///< our health and level as last seen (the rumble's cue)
     pad::PanelState padPanels;         ///< the pad's snap cursor on the game's panels (pad/pad_panels.hpp)
+    pad::ModWindowsState padModWindows; ///< the pad on a script mode UI's windows (pad/pad_mod_windows.hpp)
     pad::OskState osk;                 ///< the pad's on-screen keyboard (pad/osk_game.cpp)
     /// The view in a game, as the game's Options set it: how much of the world shows (one of its
     /// screen resolutions: one screen pixel was one world unit), and the game window's size in
@@ -822,6 +824,9 @@ struct App {
     /// (noxcpp) The key that keeps this game's replay (noxcore.cfg's ReplayKeepKey, mod_hotkeys.hpp:
     /// nox.cfg's key name, None: no key; Input Config's NoX Core row).
     std::string replayKeepKey = "F8";
+    /// (noxcpp) Select Spell Set 1-5's keys (noxcore.cfg's SelectSpellSet1Key..5Key, spell_set_keys.hpp:
+    /// nox.cfg's key names, None: no key, the default; Input Config's rows under Select Spell Set).
+    spellsetkeys::KeyNames spellSetKeys = spellsetkeys::noKeys();
     /// The game text's faces (text.hpp's GameFonts: before the Fonts, so it outlives them), and the
     /// Fonts that stand for default.fnt (`font`, most text) and large.fnt (`largeFont`, the menus'
     /// large text). Their faces are switched in place by Original Style Fonts and Use HD Images
@@ -838,6 +843,10 @@ struct App {
     nox::strings::CodepageGuess csfGuess;
     /// noxcore.cfg's Language (empty: chosen: applyLanguage), taken at start.
     std::string language;
+    /// (noxcpp) The languages there are lang files for, English first: found once at start
+    /// (applyLanguage), Options' Language row's choices.
+    std::vector<std::string> languages;
+    int hanSizeBump = kHanSizeBump; ///< noxcore.cfg's HanSizeBump (applyFonts)
     bool namePlates = true; ///< N toggles
     std::uint32_t joinTeam = 0; ///< --team: asked for once we're in the game
     bool autoSpawn = false;     ///< --spawn: leave observer mode once in the game (for tests)
@@ -873,6 +882,7 @@ struct App {
         SDL_FPoint pos{}, step{}, target{};
         std::uint32_t frames = 0; ///< client frames (30 a second) since it started
         bool burst = false;
+        bool halfSparked = true; ///< the step's second trail spark thrown (drawFlight, halfway)
     };
     std::optional<AwardFlight> flight;
     /// The quiet ability awards (MSG_REPORT_ABILITY_AWARD without 0x80, which fill no slot) the
@@ -907,6 +917,8 @@ struct App {
     std::string fakeDialogPic;  ///< --fake-dialog-pic NAME: the fake dialog's picture (else AirshipCaptainPic)
     bool holdMoveTest = false;                 ///< --hold-move: the move button held from 1.5 s in
     std::string chatTest;                      ///< --chat-test TEXT: says it (Enter, TEXT, Enter), 2.5 s in
+    std::string imeTest;                       ///< (noxcpp) --ime-test TEXT: the chat opened 2.5 s in, TEXT as an input method's composition
+    std::uint64_t imeTestLogMs = 0;            ///< then when the candidate window's place is logged
     std::string consoleRun; ///< --console "cmd; cmd": the console opened and these run (in a game, once in)
     std::uint64_t consoleWaitUntil = 0; ///< --console's "wait MS": the rest runs from then
     bool testMoving = false;                   ///< set by --hold-move once it has pressed the button
@@ -970,6 +982,8 @@ void uiSound(App& app, std::uint32_t id, int volume = 100);
 gui::Resources guiResources(App& app);
 void playMovie(App& app, const std::string& name, movies::Skip skip, std::function<void()> next);
 std::uint32_t clockFrame();
+float clockBetween(std::uint32_t frame);
+std::uint32_t viewerFrame(const App& app);
 
 // app_settings.cpp
 std::optional<std::pair<int, int>> parseSize(std::string_view s);
@@ -1093,7 +1107,9 @@ void fxDemo(App& app, std::uint32_t frame, std::vector<MapView::SceneSprite>& ex
 /// no HD water.
 void feedWaterRipples(App& app);
 void soundLoops(App& app, const std::set<std::uint32_t>& liveCodes);
-std::vector<LightSource> frameLights(App& app, const std::set<std::uint32_t>& liveCodes);
+/// This frame's lights: the map's near `around` (null: the light map's own area, the view's), the
+/// effects', the modes' and the drawables'.
+std::vector<LightSource> frameLights(App& app, const std::set<std::uint32_t>& liveCodes, const Camera* around = nullptr);
 
 // overlays.cpp
 void drawFps(App& app);
@@ -1126,6 +1142,9 @@ void talkOrTrade(App& app, bool talk, std::uint16_t netCode);
 bool liveControl(App& app, std::string_view control);
 /// The controls a key or button press fired; whether there were any.
 bool liveControls(App& app, const std::vector<std::string>& controls);
+/// (noxcpp) A key, mouse button or wheel step no binding has: Select Spell Set N run when it's that
+/// set's key (App::spellSetKeys); false when it isn't.
+bool spellSetKey(App& app, std::uint32_t code);
 
 // pad/pad_game.cpp (noxcpp: the game controller in the program)
 /// The pads started (SDL's gamepad subsystem; gamecontrollerdb.txt beside the program),

@@ -9,6 +9,7 @@
 #include "console.hpp"
 #include "menu_rules.hpp"
 #include "mode_ui.hpp"
+#include "startup_black.hpp"
 #include "text_fit.hpp"
 #include "wol_screens.hpp"
 
@@ -43,10 +44,10 @@ namespace {
 // MainMenu.wnd
 constexpr std::int32_t kMainTop = 110, kMainBottom = 120;
 constexpr std::int32_t kSolo = 111, kMultiplay = 112, kSoloQuest = 131, kIntro = 121, kCredits = 122;
-// (noxcpp) The main menu's Replays (menus_replays.cpp's; no game window file uses the id).
-constexpr std::int32_t kReplaysButton = 4296;
 // ArnaMain.wnd
 constexpr std::int32_t kOnlineTop = 410, kOnlineBottom = 420, kWestwoodOnline = 411, kNetwork = 421;
+// (noxcpp) The Online screen's Replays (replay_list.hpp's; no game window file uses the id).
+constexpr std::int32_t kReplaysButton = 4296;
 // OptsBack.wnd
 constexpr std::int32_t kOptions = 151, kBack = 152;
 // wolapi.wnd
@@ -223,6 +224,7 @@ void Menus::reset()
 void Menus::showMainMenu()
 {
     nowMs_ = SDL_GetTicks(); // (the clock stood still through a game)
+    startUpBlack_ = false;   // ((noxcpp) the start-up's black over by now: the legal screen's end)
     reset();
     showLoading(false);
     stack_.clear();
@@ -438,14 +440,10 @@ void Menus::enter(State s)
     };
     switch (s) {
     case State::MainMenu: {
-        // game_showMainMenu: the top half from 270 above, the bottom half from 510 down. (noxcpp:
-        // "Replays" in the bottom half, under its buttons: menus_replays.cpp.)
-        nox::gui::WindowDef def = nox::gui::loadWindowFile(windowDir_ / "MainMenu.wnd");
-        addReplaysButton(def);
-        screen_ = gui_.load(def, [this](gui::Window&, int message, gui::Window& from) {
+        // game_showMainMenu: the top half from 270 above, the bottom half from 510 down.
+        screen_ = gui_.load(windowDir_ / "MainMenu.wnd", [this](gui::Window&, int message, gui::Window& from) {
             return shellSound(message) && message == gui::Clicked && onMainMenu(from);
         });
-        drawReplaysButton();
         slide(kMainTop, {0, -270}, {0, 20}, {0, -40});
         slide(kMainBottom, {0, 510}, {0, -20}, {0, 40});
         if (gui::Window* modes = screen_->find(kSoloQuest)) {
@@ -464,15 +462,20 @@ void Menus::enter(State s)
             callbacks_.options();
         }
         break;
-    case State::Online:
-        // The Online screen: from 240 above and 480 down.
-        screen_ = gui_.load(windowDir_ / "ArnaMain.wnd", [this](gui::Window&, int message, gui::Window& from) {
+    case State::Online: {
+        // The Online screen: from 240 above and 480 down. (noxcpp: "Replays" in the bottom half,
+        // under Network: menus_replays.cpp.)
+        nox::gui::WindowDef def = nox::gui::loadWindowFile(windowDir_ / "ArnaMain.wnd");
+        addReplaysButton(def);
+        screen_ = gui_.load(def, [this](gui::Window&, int message, gui::Window& from) {
             return shellSound(message) && message == gui::Clicked && onOnline(from);
         });
+        drawReplaysButton();
         slide(kOnlineTop, {0, -240}, {0, 20}, {0, -40});
         slide(kOnlineBottom, {0, 480}, {0, -20}, {0, 40});
         optsBack_->show(true);
         break;
+    }
     case State::SelChar: {
         // game_showSelChar: from 440 above; the three lists move together. (noxcpp: a mod's
         // campaign named between the heading and the lists: campaign_line.hpp.)
@@ -819,10 +822,7 @@ bool Menus::onMainMenu(gui::Window& from)
         return true;
     }
     if (from.id == kMultiplay) {
-        // (0x70: game flag 0x800 off; setQuest(0), the quest mark 0.)
-        solo_ = false;
-        soloScreensMode_.clear();
-        questGame_ = false;
+        chooseMultiplay();
         leave([this] { enter(State::Online); });
         return true;
     }
@@ -843,11 +843,15 @@ bool Menus::onMainMenu(gui::Window& from)
         onCredits();
         return true;
     }
-    if (from.id == kReplaysButton) {
-        leave([this] { enter(State::Replays); }); // ((noxcpp) menus_replays.cpp)
-        return true;
-    }
     return false;
+}
+
+void Menus::chooseMultiplay()
+{
+    // windowMainMenuProc's 0x70: game flag 0x800 off; setQuest(0), the quest mark 0.
+    solo_ = false;
+    soloScreensMode_.clear();
+    questGame_ = false;
 }
 
 void Menus::onCredits()
@@ -1146,6 +1150,10 @@ bool Menus::onOnline(gui::Window& from)
         guestLogin_.reset();
         browser_.setXwisListing(false);
         leave([this] { enter(State::Browser); });
+        return true;
+    }
+    if (from.id == kReplaysButton) {
+        leave([this] { enter(State::Replays); }); // ((noxcpp) menus_replays.cpp)
         return true;
     }
     return false;
@@ -2806,12 +2814,26 @@ std::optional<nox::client::PlayerProfile> Menus::saveNewCharacter()
 
 void Menus::draw(SDL_Renderer* renderer, int width, int height)
 {
+    if (const StartUpShown shown = startUpShown(startUpBlack_, dialog_ != nullptr, false); !shown.menus) {
+        // (noxcpp) The start-up's black: the updater's box alone, if it's up.
+        if (shown.dialog) {
+            gui_.drawOnly(renderer, width, height, *dialog_);
+        }
+        return;
+    }
     // The credits' screen in place of the hidden menu.
     if (creditsUp()) {
         credits_->drawScreens(renderer, width, height);
         return;
     }
     gui_.draw(renderer, width, height);
+}
+
+void Menus::drawNotice(SDL_Renderer* renderer, int width, int height, const std::string& text, const std::string& steady)
+{
+    gui::Painter p(renderer, gui_.resources(), width, height);
+    const int w = p.textWidth(steady, true);
+    p.text(text, (640 - w) / 2, (480 - p.fontHeight(true)) / 2, true, nox::gui::Color{240, 180, 42});
 }
 
 void Menus::drawOverAll(SDL_Renderer* renderer, int width, int height) const
@@ -2832,6 +2854,12 @@ void Menus::handleEvent(const SDL_Event& event, int width, int height, std::uint
         const float y = event.type == SDL_EVENT_MOUSE_MOTION ? event.motion.y : event.button.y;
         const SDL_FPoint at = gui::Painter(nullptr, gui_.resources(), width, height).toLayout(x, y);
         mouse_ = {static_cast<int>(std::floor(at.x)), static_cast<int>(std::floor(at.y))};
+    }
+    if (event.type == SDL_EVENT_KEY_DOWN && gui_.composition().composing()) {
+        return; // (noxcpp) Enter, Escape and Backspace are the input method's while it composes
+    }
+    if (!startUpTakesInput(startUpBlack_, dialog_ != nullptr)) {
+        return; // (noxcpp) the start-up's black: the windows not drawn take no clicks, keys or pad
     }
     if (creditsUp()) {
         // The credits' window is modal with the input (Escape too: any key or click skips them).

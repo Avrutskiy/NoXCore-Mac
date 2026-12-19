@@ -18,6 +18,7 @@
 #include <cmath>
 #include <optional>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace nox::server {
@@ -607,6 +608,8 @@ struct Mover {
         float x = 0;
         float y = 0;
         float deepest = -1;
+        float nx = 0; ///< the deepest wall's way out (from the wall to the circle's centre)
+        float ny = 0;
     };
 
     /// A circle against the point of a wall diagonal nearest it: pushed out, its
@@ -625,7 +628,11 @@ struct Mover {
             return false;
         }
         if (probe) {
-            probe->deepest = std::max(probe->deepest, o.radius - dist);
+            if (probe->deepest < o.radius - dist) {
+                probe->deepest = o.radius - dist;
+                probe->nx = (dx53 / dist).f();
+                probe->ny = dy / dist;
+            }
             return true;
         }
         const float nx = (dx53 / dist).f();
@@ -1019,7 +1026,7 @@ struct Mover {
     {
         std::array<std::pair<int, int>, 64> found{}; // (y, x)
         std::size_t n = 0;
-        const auto& walls = world.walls();
+        const auto& walls = std::as_const(world).walls();
         for (int cx = x0; cx <= x1; ++cx) {
             for (auto it = walls.lower_bound({cx, y0}); it != walls.end() && it->first.first == cx && it->first.second <= y1; ++it) {
                 if (n == found.size()) {
@@ -1482,7 +1489,7 @@ bool substepPressesBody(World& world, const ServerObject& o)
     return presses;
 }
 
-bool substepPressesWall(World& world, ServerObject& o)
+bool substepPressesWall(World& world, ServerObject& o, float* nx, float* ny)
 {
     // Only a circle the motion pushes off walls (it joins the motion; gather's test: not
     // ALLOW_OVERLAP, not class 0x400000). What doesn't join it moves by its velocity alone.
@@ -1493,6 +1500,7 @@ bool substepPressesWall(World& world, ServerObject& o)
     std::minstd_rand rng;
     Mover m{world, none, rng, 0};
     // How far into the walls in its cells at a place (the deepest of them), as the motion finds it.
+    Mover::WallProbe deepest;
     const auto depthAt = [&](float x, float y) {
         Mover::WallProbe probe{x, y};
         const MapGrid::Rect box = World::collideBoxAt(o, x, y);
@@ -1505,10 +1513,19 @@ bool substepPressesWall(World& world, ServerObject& o)
                 m.wallCell(o, cx, cy, &probe);
             }
         }
+        deepest = probe;
         return probe.deepest;
     };
     const float now = depthAt(o.x, o.y);
-    return 0 < now && depthAt(o.frameStartX, o.frameStartY) + 0.01f < now;
+    const Mover::WallProbe here = deepest;
+    if (!(0 < now && depthAt(o.frameStartX, o.frameStartY) + 0.01f < now)) {
+        return false;
+    }
+    if (nx && ny) {
+        *nx = here.nx;
+        *ny = here.ny;
+    }
+    return true;
 }
 
 X87 edgeDistance53(const ServerObject& a, const ServerObject& b)

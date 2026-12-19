@@ -239,9 +239,16 @@ public:
     /// Faces `direction` (0-255) without moving: the vanilla client turns to the cursor every
     /// frame (Cli_ProcessControlEvents). Moving faces the way it goes.
     void face(std::uint8_t direction);
-    /// Holds the Action control while `held`: sent every frame, as holding the attack button
-    /// does (swing the weapon, or use what's under the cursor).
+    /// (noxcpp, the bots' and tests') Holds the Action control while `held`: sent every frame
+    /// (swing the weapon again as each swing ends, or use what's under the cursor).
     void setAttack(bool held);
+    /// The player's Action binding (a key, a mouse button or a pad button) held or not: Action
+    /// is sent as the game's own client sends it, once a press, in the frame the hold begins,
+    /// whatever the weapon. (The game's client drops a held mouse button's Action after its
+    /// first frame, and any Action repeated from the frame before.) What goes on after the
+    /// press is the server's: a sword's one swing, a staff's one shot, a lasting spell's
+    /// channel (Chain Lightning's staff, the Oblivion Orb's Plasma).
+    void holdAction(bool held);
     /// Jumps (the Jump control, once).
     void jump();
     /// Sends a control without data once, with the next frame's input.
@@ -568,6 +575,8 @@ public:
     const SentInput& lastInput() const noexcept { return lastInput_; }
     /// World::dropPredicted: a renderer drops the client-predicted drawables out of sight.
     void dropPredicted(const std::function<bool(const Drawable&)>& gone) { world_.dropPredicted(gone); }
+    /// World::dropEnded: a renderer drops a drawable whose self-removing animation has ended.
+    void dropEnded(std::uint16_t netCode) { world_.dropEnded(netCode); }
     /// World::setFadeObjects: a renderer's Fade Objects option.
     void setFadeObjects(bool on) noexcept { world_.setFadeObjects(on); }
 
@@ -729,6 +738,8 @@ private:
     std::pair<int, int> progressFrom_{};
     bool spawnPending_ = false;
     bool attackHeld_ = false;
+    bool actionHeld_ = false;    ///< holdAction's
+    bool actionWasHeld_ = false; ///< holdAction's at the last input frame
     bool jumpPending_ = false;
     std::vector<net::ControlCode> pendingControls_; ///< sendControl, with the next frame's input
     std::optional<std::pair<int, int>> cursor_;

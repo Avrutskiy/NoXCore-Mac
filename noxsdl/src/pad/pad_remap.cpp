@@ -33,6 +33,11 @@ constexpr Title kTitles[] = {
     {"PreviousSpellSet", NOX_TRK("controller.action.previous_spell_set", "Previous Spell Set")},
     {"NextSpellSet", NOX_TRK("controller.action.next_spell_set", "Next Spell Set")},
     {"SelectSpellSet", NOX_TRK("controller.action.select_spell_set", "Select Spell Set")},
+    {"SelectSpellSet1", NOX_TRK("controller.action.select_spell_set1", "Select Spell Set 1")},
+    {"SelectSpellSet2", NOX_TRK("controller.action.select_spell_set2", "Select Spell Set 2")},
+    {"SelectSpellSet3", NOX_TRK("controller.action.select_spell_set3", "Select Spell Set 3")},
+    {"SelectSpellSet4", NOX_TRK("controller.action.select_spell_set4", "Select Spell Set 4")},
+    {"SelectSpellSet5", NOX_TRK("controller.action.select_spell_set5", "Select Spell Set 5")},
     {"InvertSpellTarget", NOX_TRK("controller.action.invert_spell_target", "Invert Spell Target")},
     {"PlaceTrapBomber", NOX_TRK("controller.action.place_trap_bomber", "Place Trap/Bomber")},
     {"SwapWeapons", NOX_TRK("controller.action.swap_weapons", "Swap Weapons")},
@@ -65,6 +70,7 @@ constexpr Title kTitles[] = {
     {"MenuBack", NOX_TRK("controller.action.menu_back", "Back")},
     {"TabPrevious", NOX_TRK("controller.action.tab_previous", "Tab Left")},
     {"TabNext", NOX_TRK("controller.action.tab_next", "Tab Right")},
+    {"ModWindows", NOX_TRK("controller.action.mod_windows", "Mod Windows")},
 };
 
 /// The rows the pad uses most, first, in this order.
@@ -72,7 +78,7 @@ constexpr std::string_view kFirstRows[] = {
     "Action",       "Interact",       "InvokeSlot1",     "InvokeSlot2",      "InvokeSlot3",  "InvokeSlot4",
     "InvokeSlot5",  "Jump",           "TargetNext",       "TargetPrevious", "QuickHealth",
     "QuickMana",    "QuickCurePoison", "PreviousSpellSet", "NextSpellSet",   "SwapWeapons",  "ToggleInventory",
-    "ToggleBook",   "ToggleMap",      "ToggleQuitMenu",  "Modifier",
+    "ToggleBook",   "ToggleMap",      "ToggleQuitMenu",  "ModWindows",       "Modifier",
 };
 constexpr std::string_view kMenuRows[] = {"MenuAccept", "MenuBack", "TabPrevious", "TabNext"};
 

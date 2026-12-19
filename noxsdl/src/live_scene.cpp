@@ -1,6 +1,7 @@
 // A game's world as the scene draws it (app.hpp): the drawables as scene sprites (who's seen,
 // their poses, name plates and the things over them, what's under the mouse), the sight
 // blockers, the lights, the looping sounds, the walls' state, and the viewer's effects demo.
+#include "anim_track_rules.hpp"
 #include "app.hpp"
 #include "draw_scale.hpp"
 #include "friend_dot.hpp"
@@ -283,6 +284,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
     std::unordered_map<std::uint16_t, AnimTrack> tracks;
     std::unordered_map<std::uint16_t, App::NpcPick> picks;
     std::unordered_map<std::uint16_t, App::BoulderPick> rolls;
+    std::vector<std::uint16_t> ended; // self-removing animations past their last frame
     app.anchors.clear();
     app.minionDots.clear();
     app.flagLabels.clear();
@@ -318,6 +320,12 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
     const nox::client::Drawable* own = nullptr;
     if (const auto it = client.world().drawables().find(client.netCode()); it != client.world().drawables().end()) {
         own = &it->second;
+    }
+    // Where it stands (the doors' places in the scene's sort).
+    std::optional<SDL_FPoint> ownAt;
+    if (own) {
+        const auto at = app.interpolator.position(client.netCode(), *own);
+        ownAt = SDL_FPoint{at.x, at.y};
     }
     // The hover tests each drawable with the drawable sight test (clientOnCursorHover), so nothing
     // out of sight, lingering ones included: last frame's region (this one's is built after the
@@ -450,6 +458,16 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
                 track.landed = was.landed < 0 ? time : was.landed;
             }
         }
+        if (a->draw.kind == nox::things::DrawKind::AnimateState) {
+            track.start = stateDrawStart(d.xStatus, track.start, time);
+        } else if (a->draw.kind == nox::things::DrawKind::Animate && !a->draw.animations.empty() &&
+                   a->draw.animations.front().playback == nox::things::AnimPlayback::OneShotRemove &&
+                   oneShotRemoveEnded(a->draw.animations.front().frames.size(), a->draw.animations.front().frameDelay,
+                                      track.start, time) &&
+                   client.world().removesItself(d)) {
+            ended.push_back(netCode); // (not drawn, and dropped once the walk is done)
+            continue;
+        }
         tracks[netCode] = track;
 
         Pose pose;
@@ -481,6 +499,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
         pose.animStart = track.start;
         pose.enabled = d.enabled;
         pose.xStatus = d.xStatus;
+        pose.serverState = true;
         auto p = app.interpolator.position(netCode, d);
         // A script mode's draw scale on it (App::modeDrawScales: nox.setDrawScale), for its body's
         // images; looked up only while a mode has given any.
@@ -502,6 +521,30 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
                 p.z += lf->lift;
             }
         }
+        // The scene's sort takes it, and all that's drawn with it, at its y plus its height (one
+        // on a lift goes after the lift, one flying after what it flies over); a door by our side
+        // of its leaf (scene::doorSortKey). BELOW things keep their own order.
+        struct SortLift {
+            std::vector<MapView::SceneSprite>& out;
+            std::size_t from;
+            float lift;
+            ~SortLift()
+            {
+                for (std::size_t i = from; i < out.size(); ++i) {
+                    out[i].sortY += lift;
+                }
+            }
+        };
+        float lift = 0;
+        if (!a->below && !a->hanging) {
+            if (a->classes & nox::things::ObjectClass::Door) {
+                const SDL_Point leaf = doorLeaf(d.special.value_or(0));
+                lift = scene::doorSortKey(p.x, p.y, leaf.x, leaf.y, ownAt.has_value(), ownAt ? ownAt->x : 0, ownAt ? ownAt->y : 0) - p.y;
+            } else {
+                lift = p.z;
+            }
+        }
+        const SortLift sortLift{out, out.size(), lift};
         // A script mode's spin on it (App::modeSpins: nox.setSpin): that many eighths round its
         // facings, clockwise on screen (the AnimDir grid's ring: up, upper right, right...).
         if (!app.modeSpins.empty()) {
@@ -870,6 +913,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
             // BELOW things (scorch marks, blood, plates) lie under what stands on the floor; the
             // floor's decals under the other BELOW things.
             out.push_back({a->floorDecal ? p.y - MapView::kFloorDecal : a->below ? p.y - MapView::kBelow : p.y, x, y, s, p.x, p.y});
+            out.back().image = app.sprites->indexOf(*image);
             scaled(out.back()); // (and the image drawn over it, below: a copy of this one, its pivot too)
             out.back().bloom = (a->classes & nox::things::ObjectClass::Light) != 0; // light sources bloom
             out.back().light = light;
@@ -916,6 +960,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
                 if (s2) {
                     MapView::SceneSprite second = out.back();
                     second.sprite = s2;
+                    second.image = -1; // (drawn over the body: the body's shadow is the one)
                     if (p.z < 0) {
                         second.clipBottom = y + s2->offsetY + s2->height + p.z;
                     }
@@ -964,6 +1009,10 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
         enchantments(anchor, netCode, d, *a, true);
     }
     app.animTracks = std::move(tracks);
+    // The self-removing animations past their last frame go (no item of the scene points into them).
+    for (const std::uint16_t netCode : ended) {
+        app.live->client().dropEnded(netCode);
+    }
     app.npcPicks = std::move(picks);
     app.boulderRolls = std::move(rolls);
     // The map's useable objects (levers, switches, buttons) are under the mouse too; the one
@@ -1240,7 +1289,20 @@ void soundLoops(App& app, const std::set<std::uint32_t>& liveCodes)
     app.audio->beginLoops(listener);
     if (app.view) {
         constexpr std::uint64_t kMapObject = 1ull << 32;  // keeps map objects' keys apart from net codes
-        for (const auto& s : app.view->soundSources()) {
+        // Those near enough to be heard (within the furthest range of the map's loops, a unit for
+        // its rounding and one more); any further would get no volume, and a loop not named stops
+        // just as one silenced does. (A listener far off any map: all of them. Those sharing an
+        // extent, one loop's key, always: the last named sets its volume.)
+        int range = 0;
+        for (const std::uint32_t id : app.view->soundIds()) {
+            range = std::max(range, app.audio->loopRange(id));
+        }
+        const auto& sources = app.view->soundSources();
+        const bool all = !(std::abs(listener.x) <= 1e6f && std::abs(listener.y) <= 1e6f);
+        const auto near = all ? std::span<const std::uint32_t>() : app.view->soundsNear(listener.x, listener.y, static_cast<float>(range) + 2);
+        const std::size_t count = all ? sources.size() : near.size();
+        for (std::size_t n = 0; n < count; ++n) {
+            const auto& s = sources[all ? n : near[n]];
             // Live: only the client-loaded ones the server doesn't also send (by extent, or extent with bit 15).
             if (world && (!s.clientLoaded || liveCodes.contains(s.extent) || liveCodes.contains(s.extent | 0x8000))) {
                 continue; // the server sends that one
@@ -1270,12 +1332,16 @@ void soundLoops(App& app, const std::set<std::uint32_t>& liveCodes)
 /// the map's client-loaded lights (ColorLight) plus the drawables the server sent: LIGHT-class
 /// objects, with the server's reported colour and intensity when it sent them, and the glow the
 /// client gives monsters and some enchantments.
-std::vector<LightSource> frameLights(App& app, const std::set<std::uint32_t>& liveCodes)
+std::vector<LightSource> frameLights(App& app, const std::set<std::uint32_t>& liveCodes, const Camera* around)
 {
     std::vector<LightSource> out;
-    const auto frame = app.live ? gameFrame(app)
-                                : static_cast<std::uint32_t>(SDL_GetTicks() * 30 / 1000);
-    for (const auto& ml : app.view->lights()) {
+    const auto frame = app.live ? gameFrame(app) : viewerFrame(app);
+    // The map's lights near enough to count for the light map (its camera's view and margin):
+    // it leaves out any further, in the same order.
+    const Camera lit = around ? *around : app.view3d.worldCamera(app.camera);
+    const auto& lights = app.view->lights();
+    for (const std::uint32_t index : app.view->lightsNear(lit.left(), lit.top(), lit.right(), lit.bottom(), LightMap::kViewMargin)) {
+        const auto& ml = lights[index];
         if (ml.enabled && (!app.live || (ml.clientLoaded && !liveCodes.contains(ml.extent)))) {
             out.push_back(ml.at(frame)); // ColorLights animate their colour and intensity
         }

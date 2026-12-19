@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -322,6 +323,48 @@ struct QuestGameOver {
     std::uint32_t count = 0;      ///< game overs so far: each one shows the window anew
 };
 
+/// (noxcpp) The keys of a map's entries as they're written, in order, so whoever mirrors the map
+/// (the renderer's map objects) applies only those written since it last looked instead of every
+/// entry every frame. Its id is its own: a copy, a clear, or one grown past kMax is a new log (a
+/// new id), and whoever looked at another id applies every entry again.
+class ChangeLog {
+public:
+    static constexpr std::size_t kMax = 4096; ///< more and it starts again (a new id)
+
+    ChangeLog() = default;
+    ChangeLog(const ChangeLog& other) : codes_(other.codes_) {}
+    ChangeLog& operator=(const ChangeLog& other)
+    {
+        codes_ = other.codes_;
+        id_ = nextId();
+        return *this;
+    }
+
+    void note(std::uint16_t key)
+    {
+        if (codes_.size() >= kMax) {
+            clear();
+        }
+        codes_.push_back(key);
+    }
+    void clear()
+    {
+        codes_.clear();
+        id_ = nextId();
+    }
+    std::uint64_t id() const { return id_; }
+    std::span<const std::uint16_t> keys() const { return codes_; }
+
+private:
+    static std::uint64_t nextId()
+    {
+        static std::atomic<std::uint64_t> next{0};
+        return ++next;
+    }
+    std::uint64_t id_ = nextId();
+    std::vector<std::uint16_t> codes_;
+};
+
 struct GameState {
     std::string mapName;
     std::uint32_t mapCrc = 0;
@@ -375,9 +418,11 @@ struct GameState {
     std::uint32_t wallsVersion = 0; ///< bumped by every wall message, for renderers to resync
     /// MSG_DOOR_ANGLE by net code (bit 15 = a map object): 0-31, the door's leaf and image.
     std::map<std::uint16_t, std::uint8_t> doorAngles;
+    ChangeLog doorAnglesChanged; ///< doorAngles' keys as they're written
     /// What the server changed of map objects the client loads itself (flames, obelisks,
     /// pentagrams), by map extent: the messages that name a static drawable (net code bit 15).
     std::map<std::uint16_t, StaticObjectState> statics;
+    ChangeLog staticsChanged; ///< statics' keys as they're written
     std::string lastWinner; ///< e.g. "team 1", "player 2", "tie"
     /// The quest's shared keys (g_guiSKeyWindowState, MSG_GAUNTLET 0x18: Gui_SetSKeyWindowState):
     /// on, the inventory shows the SharedKeyMode icon. Each time it
@@ -512,6 +557,12 @@ public:
     /// outside the eye's sight polygon, which only a renderer knows. The server
     /// never sends them updates or a DESTROY_OBJECT, so nothing else removes them.
     void dropPredicted(const std::function<bool(const Drawable&)>& gone);
+    /// Whether the drawable removes itself: an AnimateDraw whose animation kind is OneShotRemove.
+    /// A DESTROY_OBJECT or a word of sight leaves it; it goes when its animation ends.
+    bool removesItself(const Drawable& d) const;
+    /// Drops a drawable that removes itself, its animation ended: the game deletes it as it draws
+    /// it past its last frame, which only a renderer knows. Anything else is left.
+    void dropEnded(std::uint16_t netCode);
     /// Class bits the client would use to parse an update-stream entry: the existing drawable's
     /// type, else `typeId`'s. nullopt if neither is a known thing.
     std::optional<std::uint32_t> drawableClass(std::uint16_t netCode, std::uint16_t typeId) const;
@@ -613,7 +664,6 @@ private:
     void setAnim(Drawable& d, std::uint8_t anim);
     /// A stream object's anim byte, frame and state onto its drawable.
     void animate(Drawable& d, const net::StreamObject& o);
-    bool removesItself(const Drawable& d) const;
     std::optional<std::uint32_t> classOf(std::uint16_t typeId) const;
     void team(std::span<const std::uint8_t> m);
     void tradeMessage(std::span<const std::uint8_t> m);

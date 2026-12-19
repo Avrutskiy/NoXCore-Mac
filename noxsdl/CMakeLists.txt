@@ -116,6 +116,7 @@ add_executable(noxsdl WIN32
     src/item_names.cpp
     src/mod_hotkeys.cpp
     src/mod_images.cpp
+    src/spell_set_keys.cpp
     src/summon_window.cpp
     src/trade_screens.cpp
     src/light_cone.cpp
@@ -133,6 +134,7 @@ add_executable(noxsdl WIN32
     src/image_decoder.cpp
     src/menus.cpp
     src/mode_ui.cpp
+    src/mode_ui_pad.cpp
     src/campaign_mod.cpp
     src/campaign_line.cpp
     src/character_play.cpp
@@ -159,6 +161,7 @@ add_executable(noxsdl WIN32
     src/pad/pad_mode.cpp
     src/pad/pad_picture.cpp
     src/pad/pad_panel_nav.cpp
+    src/pad/pad_mod_windows.cpp
     src/pad/pad_panels.cpp
     src/pad/pad_play.cpp
     src/pad/pad_remap.cpp
@@ -192,6 +195,7 @@ add_executable(noxsdl WIN32
     src/stb_truetype.cpp
     src/text.cpp
     src/text_wrap.cpp
+    src/ime.cpp
     src/typeface.cpp
     src/font_choice.cpp
     src/frame.cpp
@@ -200,6 +204,8 @@ add_executable(noxsdl WIN32
     src/thing_art.cpp
     src/view3d.cpp
     src/view3d_gpu.cpp
+    src/view3d_models.cpp
+    src/view3d_app.cpp
     src/weather.cpp
 )
 # The program is noxcore.exe (Linux: noxcore); the target keeps its name, noxsdl, for the build
@@ -245,6 +251,11 @@ add_custom_command(TARGET noxsdl POST_BUILD
     # (fonts/NotoSansKR-SemiBold-Hangul.ttf's: res/fonts holds Noto Sans KR's Hangul, subset)
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/res/NotoSansKR-OFL.txt
             $<TARGET_FILE_DIR:noxsdl>/NotoSansKR-OFL.txt
+    # (fonts/NotoSansSC-SemiBold-Hans.ttf's and the Han pixel faces': Chinese text)
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/res/NotoSansSC-OFL.txt
+            $<TARGET_FILE_DIR:noxsdl>/NotoSansSC-OFL.txt
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/res/HanPixel-OFL.txt
+            $<TARGET_FILE_DIR:noxsdl>/HanPixel-OFL.txt
     VERBATIM
 )
 # The Nox-style fonts (res/fonts: NoxDefault, NoxLarge and their HD forms) into the fonts folder

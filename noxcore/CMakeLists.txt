@@ -179,6 +179,8 @@ add_library(noxcore
     src/server/xfer.cpp
     src/strings/csf_fallback.cpp
     src/strings/csf_language.cpp
+    src/strings/item_name.cpp
+    src/strings/lang_file.cpp
     src/strings/l10n.cpp
     src/strings/string_table.cpp
     src/things/data_files.cpp

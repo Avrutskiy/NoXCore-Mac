@@ -59,6 +59,10 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
             return *opts.hostSettings;
         };
         // (outside the chain below, which is at the compiler's nesting limit)
+        if (a == "--model-pack") {
+            app.view3d.setModelPack(next()); // the 3D model pack to use instead of the one found
+            continue;
+        }
         if (a == "--pad-script") {
             app.padScript = parsePadScript(next()); // (noxcpp) a made-up pad's steps (App::ScriptedPad)
             continue;
@@ -495,8 +499,9 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
             app.autoSpawn = true;
         } else if (a == "--console") {
             app.consoleRun = next();
-        } else if (a == "--chat-test") {
-            app.chatTest = next();
+        } else if (a == "--chat-test" || a == "--ime-test") {
+            // (--ime-test: (noxcpp) an input method composing it in the chat, not typed)
+            (a == "--chat-test" ? app.chatTest : app.imeTest) = next();
             app.autoSpawn = true;
         } else if (a == "--hold-move") {
             app.holdMoveTest = true; // tests: walking or running toward the cursor (--mouse)
