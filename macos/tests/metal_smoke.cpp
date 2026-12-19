@@ -25,8 +25,8 @@ int main()
             {ShaderId::pending, 1, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
             {ShaderId::weather, 1, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
             {ShaderId::material_split, 2, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
-            {ShaderId::view3d_scene, 1, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
-            {ShaderId::view3d_material, 2, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
+            {ShaderId::view3d_scene, 2, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
+            {ShaderId::view3d_material, 3, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
             {ShaderId::view3d_particle, 0, 0, SDL_GPU_SHADERSTAGE_FRAGMENT},
             {ShaderId::view3d_scene_vert, 0, 0, SDL_GPU_SHADERSTAGE_VERTEX},
         };
