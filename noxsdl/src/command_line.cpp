@@ -5,7 +5,6 @@
 #include "log_output.hpp"
 #include "mods_folder.hpp"
 
-#include "noxcore/io/wol_login.hpp"
 
 #include <algorithm>
 #include <array>
@@ -65,6 +64,10 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
         }
         if (a == "--pad-script") {
             app.padScript = parsePadScript(next()); // (noxcpp) a made-up pad's steps (App::ScriptedPad)
+            continue;
+        }
+        if (a == "--ask-shadow-masks") {
+            app.shadowSetup.askForced = true; // (noxcpp, tests) the masks dynamic shadows need: asked about even in a test run
             continue;
         }
         if (a == "--input-mode") {
@@ -332,12 +335,13 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
             opts.otherUnits = v == "ahead" ? 2 : v == "newest" ? 1 : 0;
         } else if (a == "--no-audio") {
             opts.noAudio = true; // the game's -noaudio
-        } else if (a == "--audio-capture") {
-            opts.audioCapture = next(); // record what's played to a WAV file
+        } else if (a == "--audio-capture" || a == "--light-looks" || a == "--ambient-light") { // (one branch: as below)
+            // The WAV file what's played is recorded to; dynamic shadows' extra looks (LightLooks); 20-100 percent, or auto.
+            (a == "--light-looks" ? opts.lightLooks.emplace() : a == "--ambient-light" ? opts.ambientLight.emplace() : opts.audioCapture) = next();
         } else if (a == "--audio-log") {
             opts.audioLog = true;
-        } else if (a == "--grid-light") {
-            opts.gridLight = true;
+        } else if (a == "--grid-light" || a == "--dynamic-shadows") {
+            (a == "--grid-light" ? opts.gridLight : opts.dynamicShadows) = true; // (one branch: the chain is as deep as the compiler takes)
         } else if (a == "--video-mode") {
             opts.videoMode = parseSize(next());
         } else if (a == "--video-size") {
@@ -398,8 +402,9 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
             app.view3d.setLook(yaw, std::strtof(next(), nullptr));
         } else if (a == "--drop-equipped") {
             app.dropEquipped = true;
-        } else if (a == "--image-pack") {
-            app.imagePack = next(); // the HD image pack to use instead of the one found
+        } else if (a == "--image-pack" || a == "--shadow-masks") {
+            // The HD image pack, or dynamic shadows' masks, to use instead of the one found.
+            (a == "--image-pack" ? app.imagePack : app.shadowSetup.only.emplace_back()) = next();
         } else if (a == "--hd-images" || a == "--original-fonts" || a == "--no-original-fonts") {
             // Use HD Images on for this run; Original Style Fonts on or off for this run. (One branch:
             // the chain is as deep as the compiler takes.)
@@ -484,7 +489,7 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
         } else if (a == "--name") {
             opts.profile.name = next();
         } else if (a == "--account") {
-            opts.profile.account = next(); // (else the saved online login's: below)
+            opts.profile.account = next(); // (else the saved online login's: main.cpp)
         } else if (a == "--class") {
             const std::string_view c = next();
             opts.profile.playerClass = c == "wizard" ? 1 : c == "conjurer" ? 2 : 0;  // 0 warrior, 1 wizard, 2 conjurer
@@ -538,14 +543,6 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
         }
     }
 
-    // The account: --account, else the player's saved online login (the game's Westwood Online
-    // login screen keeps it), else none, as the game joins when not logged in.
-    if (opts.profile.account.empty()) {
-        if (const auto nicks = nox::io::savedOnlineNicks(); !nicks.empty()) {
-            opts.profile.account = nicks.front();
-        }
-    }
-    SDL_Log("account: %s", opts.profile.account.empty() ? "(none: no saved online login)" : opts.profile.account.c_str());
     return opts;
 }
 

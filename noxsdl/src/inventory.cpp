@@ -4,6 +4,7 @@
 #include "inventory.hpp"
 
 #include "hud.hpp"
+#include "identify_durability.hpp"
 #include "pad/pad_glyphs.hpp"
 #include "player_art.hpp"
 #include "repair_shade.hpp"
@@ -302,8 +303,8 @@ Inventory::Inventory(const nox::things::ThingDb& things, ThingArt& art, const no
     : things_(things), art_(art), modifiers_(modifiers), strings_(strings), sprites_(sprites), font_(font),
       // (A stack: not NOT_STACKABLE, the client's thing's class & 0x4000000.)
       grid_([this](std::uint16_t typeId) {
-          return typeId != 0 && typeId <= things_.things.size() &&
-                 !(nox::things::thingClasses(things_.things[typeId - 1u]) & oc::NotStackable);
+          const auto* t = things_.byTypeId(typeId);
+          return t && !(nox::things::thingClasses(*t) & oc::NotStackable);
       }),
       bottles_(BottleSlots::typesIn(things))
 {
@@ -312,8 +313,8 @@ Inventory::Inventory(const nox::things::ThingDb& things, ThingArt& art, const no
 
 bool Inventory::food(std::uint16_t typeId) const
 {
-    return typeId != 0 && typeId <= things_.things.size() &&
-           (nox::things::thingClasses(things_.things[typeId - 1u]) & oc::Food);
+    const auto* t = things_.byTypeId(typeId);
+    return t && (nox::things::thingClasses(*t) & oc::Food);
 }
 
 // A thing.db image by name; nullptr if there is none.
@@ -511,7 +512,8 @@ void Inventory::update(const nox::client::World& world, std::uint32_t frame)
                 // Shut, it opens on the tray and the doll again (inventoryDrawAllMB).
                 if (journal_) {
                     journalScroll_ = scroll_;
-                    scroll_ = trayScroll_;
+                    journal_ = false;
+                    setScroll(trayScroll_);
                 }
                 journal_ = false;
                 stats_ = false;
@@ -872,12 +874,15 @@ void Inventory::draw(SDL_Renderer* r, const nox::client::World& world, std::uint
     const auto lit = [&](float x, float y, float bw, float bh) {
         return mx >= x && my >= y && mx < x + bw && my < y + bh;
     };
+    // The scroll bar's knob first: the arrows are drawn over it (at the bottom its picture runs down
+    // behind the down arrow). The journal's range follows its text as that grows.
+    if (slider_.most() != std::max(1, scrollMax())) {
+        slider_.set(scroll_, scrollMax());
+    }
+    // Gold while it's held (not under the mouse alone: the slider's thumb has no hover look).
+    drawNamed(r, slider_.held() ? "InventorySliderButtonLit" : "InventorySliderButton", px + InventorySlider::kX, py + slider_.imageTop(), s);
     drawNamed(r, lit(522, 2, 20, 25) ? "InventoryUpButtonLit" : "InventoryUpButton", px + 522, py + 2, s);
     drawNamed(r, lit(522, 148, 20, 25) ? "InventoryDownButtonLit" : "InventoryDownButton", px + 522, py + 148, s);
-    // The slider's knob travels 75 pixels (its 91-pixel track less the knob's 16) over the scroll range.
-    const int most = std::max(1, scrollMax());
-    drawNamed(r, "InventorySliderButton", px + 524,
-              py + 42 + static_cast<float>(std::min(scroll_, most)) * (91 - 16) / static_cast<float>(most), s);
     // The page buttons show the page they go to.
     if (stats_) {
         if (lit(5, 186, 34, 34)) {
@@ -1136,9 +1141,14 @@ bool Inventory::mouseDown(float x, float y, int w, int h, const nox::client::Wor
         toggle();
         return true;
     }
-    // The slider's track: jump to the point pressed.
-    if (button(524, 42, 16, 91)) {
-        scroll_ = std::clamp(static_cast<int>((py - 42) * static_cast<float>(scrollMax()) / 91), 0, scrollMax());
+    // The scroll bar: a press on the knob holds it (the scroll follows the mouse); one elsewhere on
+    // the track acts when it's let go there.
+    if (!drag_ && InventorySlider::onTrack(px, py)) {
+        if (slider_.onKnob(px, py)) {
+            scroll_ = slider_.grab(py);
+        } else {
+            trackPressed_ = true;
+        }
         return true;
     }
     // The page buttons (not while identifying): the journal for the tray, keeping
@@ -1154,10 +1164,9 @@ bool Inventory::mouseDown(float x, float y, int w, int h, const nox::client::Wor
     if (identify_) {
         // The inventory window in mode 5: a press on an item shows it.
         if (const auto cell = cellAt(px, py); cell && !journal_) {
-            const auto& c = grid_.cell(*cell);
-            if (!c.items.empty()) {
-                identified_ = c.items.front();
-            }
+            const auto& c = grid_.cell(*cell); // (an empty cell: none)
+            identified_ = c.items.empty() ? std::nullopt : std::optional(c.items.front());
+            identifiedStock_.reset();
         }
         return true;
     }
@@ -1165,7 +1174,12 @@ bool Inventory::mouseDown(float x, float y, int w, int h, const nox::client::Wor
         return true; // (the journal's page has no cells)
     }
     if (in(kSpecial, px, py)) {
-        return true; // (the magnifier works on release)
+        // The map's square shows or hides the minimap at the press (the magnifier works on
+        // release); not in a shop's sell or repair mode, whose presses are the shop's.
+        if ((static_cast<int>(py) - 13) / kCell == 2 && shopMode_ == ShopMode::None && toggleMap_) {
+            toggleMap_();
+        }
+        return true;
     }
     // In a shop's sell or repair mode a press on a cell asks the shop about it instead.
     if (shopMode_ != ShopMode::None) {
@@ -1205,6 +1219,20 @@ bool Inventory::mouseDown(float x, float y, int w, int h, const nox::client::Wor
 bool Inventory::mouseUp(float x, float y, int w, int h, const nox::client::World& world, std::uint32_t nowMs,
                         const std::function<SDL_Point(float, float)>& toWorld, const Actions& actions)
 {
+    // The scroll bar's: the knob let go (it stays where it was left), or the track's press let go on
+    // the track (the knob to the mouse, the scroll with it).
+    if (sliderHeld()) {
+        const bool track = trackPressed_;
+        slider_.release();
+        trackPressed_ = false;
+        const float s = Hud::scale(w, h);
+        const float px = x / s;
+        const float py = y / s - static_cast<float>(slide_);
+        if (track && state_ == 2 && InventorySlider::onTrack(px, py)) {
+            scroll_ = slider_.click(py);
+        }
+        return true;
+    }
     if (!drag_) {
         // The magnifier (the special column's second square, the inventory window's case 7): identify mode
         // on, or off again.
@@ -1376,12 +1404,13 @@ void Inventory::toggleJournal()
     // The journal for the tray and back, each keeping its scroll.
     if (journal_) {
         journalScroll_ = scroll_;
-        scroll_ = trayScroll_;
+        journal_ = false;
+        setScroll(trayScroll_);
     } else {
         trayScroll_ = scroll_;
-        scroll_ = std::min(journalScroll_, std::max(0, journalHeight_ - 150));
+        journal_ = true;
+        setScroll(std::min(journalScroll_, std::max(0, journalHeight_ - 150)));
     }
-    journal_ = !journal_;
 }
 
 void Inventory::toggleIdentify()
@@ -1391,6 +1420,7 @@ void Inventory::toggleIdentify()
     } else {
         identify_ = true;
         identified_.reset();
+        identifiedStock_.reset();
     }
 }
 
@@ -1554,6 +1584,10 @@ bool Inventory::padAccept(const PadSpot& spot, int w, int h, SDL_Point ground, c
             toggleIdentify(); // the magnifier
             return true;
         }
+        if (spot.index == 2 && !journal_ && !identify_ && shopMode_ == ShopMode::None && toggleMap_) {
+            toggleMap_(); // the map
+            return true;
+        }
         return false;
     case PadSpotKind::Journal:
     case PadSpotKind::Secondary:
@@ -1564,10 +1598,9 @@ bool Inventory::padAccept(const PadSpot& spot, int w, int h, SDL_Point ground, c
         }
         const auto& c = grid_.cell(spot.index);
         if (identify_) {
-            // Identify mode: the item shown.
-            if (!c.items.empty()) {
-                identified_ = c.items.front();
-            }
+            // Identify mode: the item shown (an empty cell: none).
+            identified_ = c.items.empty() ? std::nullopt : std::optional(c.items.front());
+            identifiedStock_.reset();
             return true;
         }
         if (shopMode_ != ShopMode::None) {
@@ -1637,25 +1670,39 @@ bool Inventory::wheel(float x, float y, int w, int h, int dir)
     if (state_ != 2 || !contains(x, y, w, h)) {
         return false;
     }
-    // Wheel up / down press the arrows (the inventory window's cases 0x13 / 0x14).
+    // Wheel up / down press the arrows (the inventory window's cases 0x13 / 0x14), their sound too.
     if (dir > 0) {
         scrollUp();
     } else {
         scrollDown();
     }
+    sound(0x2FE); // ButtonPress
     return true;
+}
+
+void Inventory::mouseMove(float /*x*/, float y, int w, int h)
+{
+    if (!slider_.held()) {
+        return;
+    }
+    if (state_ != 2) {
+        slider_.release(); // (the panel went away under it)
+        return;
+    }
+    const float s = Hud::scale(w, h);
+    scroll_ = slider_.drag(y / s - static_cast<float>(slide_));
 }
 
 void Inventory::scrollUp()
 {
     const int to = scroll_ - 25;
-    scroll_ = to < 0 ? 0 : to - to % kCell;
+    setScroll(to < 0 ? 0 : to - to % kCell);
 }
 
 void Inventory::scrollDown()
 {
     const int to = scroll_ + kCell;
-    scroll_ = std::min(scrollMax(), to - to % kCell);
+    setScroll(std::min(scrollMax(), to - to % kCell));
 }
 
 // ---------------------------------------------------------------------------------- pages
@@ -1673,11 +1720,10 @@ std::string Inventory::text(const std::string& id) const
 
 int Inventory::weightOf(std::uint16_t typeId) const
 {
-    if (typeId == 0 || typeId > things_.things.size()) {
-        return 0;
-    }
-    const auto w = things_.things[typeId - 1u].attribute("WEIGHT");
-    return w ? std::atoi(std::string(*w).c_str()) : 0;
+    // The type's WEIGHT as the game's client reads it, the last of a repeated one (as the server's);
+    // none: 0.
+    const auto* t = things_.byTypeId(typeId);
+    return t ? nox::things::thingWeight(*t).value_or(0) : 0;
 }
 
 std::array<float, 4> Inventory::classMax(const nox::client::World& world, int cls) const
@@ -1935,9 +1981,23 @@ void Inventory::drawIdentify(SDL_Renderer* r, const nox::client::World& world, f
     const float wx = x + 0x33;
     const float wy = y + 0xF;
     const auto& self = world.self();
-    const auto it = identified_ ? self.inventory.find(*identified_) : self.inventory.end();
+    // The item: one of ours, or the shop's (new: its durability its most).
+    std::optional<nox::client::InventoryItem> chosen;
+    if (identifiedStock_) {
+        const auto worn = static_cast<std::uint16_t>(identifiedStock_->durability);
+        chosen.emplace();
+        chosen->netCode = identifiedStock_->netCode;
+        chosen->typeId = identifiedStock_->typeId;
+        chosen->modifiers = identifiedStock_->modifiers;
+        chosen->health = worn;
+        chosen->maxHealth = worn;
+    } else if (identified_) {
+        if (const auto it = self.inventory.find(*identified_); it != self.inventory.end()) {
+            chosen = it->second;
+        }
+    }
     // Nothing chosen yet: how identifying works.
-    if (it == self.inventory.end()) {
+    if (!chosen) {
         const auto lines = font_->wrap(text("thing.db:IdentifyDescription"), size, 140 * s);
         float ly = wy;
         for (const auto& l : lines) {
@@ -1946,12 +2006,11 @@ void Inventory::drawIdentify(SDL_Renderer* r, const nox::client::World& world, f
         }
         return;
     }
-    const auto& item = it->second;
+    const auto& item = *chosen;
     const TypeArt* a = art_.get(item.typeId);
-    const nox::things::ThingDef* t =
-        item.typeId >= 1 && item.typeId <= things_.things.size() ? &things_.things[item.typeId - 1u] : nullptr;
+    const nox::things::ThingDef* t = things_.byTypeId(item.typeId);
     // The title: "Item: <its name>"; its picture at the window's left.
-    const std::string name = names_ ? names_->name(*identified_, item.typeId, item.modifiers, world, {}) : std::string();
+    const std::string name = names_ ? names_->name(item.netCode, item.typeId, item.modifiers, world, {}) : std::string();
     float ly = wy;
     for (const auto& l : font_->wrap(text("GuiInv.c:IdentifyItem") + " " + name, size, 140 * s)) {
         font_->draw(l, (wx + 15) * s, ly * s, size, {255, 255, 255, 255});
@@ -1973,13 +2032,9 @@ void Inventory::drawIdentify(SDL_Renderer* r, const nox::client::World& world, f
     };
     // Durability (in a network game by how worn it is).
     const int maxHealth = item.maxHealth.value_or(0);
-    const int health = item.health.value_or(maxHealth);
-    const char* wear = maxHealth == 0                   ? "GuiInv.c:IdentifyDurabilityIndestructable"
-                       : health == maxHealth            ? "GuiInv.c:IdentifyDurabilityNoDamage"
-                       : health >= maxHealth * 0.5      ? "GuiInv.c:IdentifyDurabilitySlight"
-                       : health < maxHealth * 0.25      ? "GuiInv.c:IdentifyDurabilitySevere"
-                                                        : "GuiInv.c:IdentifyDurabilityModerate";
-    lines.push_back(text(wear));
+    const IdentifyDurability wear = identifyDurability(item.health.value_or(maxHealth), maxHealth, (gameFlags_ & 0x800u) != 0,
+                                                       effect(1, "DurabilityMultiplierEffect", 1.0f));
+    lines.push_back(wear.numbers ? format(text(wear.id), {std::to_string(wear.health), std::to_string(wear.most)}) : text(wear.id));
     lines.emplace_back();
     lines.push_back(format(text("GuiInv.c:IdentifyWeight"), {std::to_string(weightOf(item.typeId))}));
     lines.emplace_back();
@@ -2052,7 +2107,7 @@ void Inventory::drawIdentify(SDL_Renderer* r, const nox::client::World& world, f
         }
     }
     if (t) {
-        const auto d = t->attribute("DESCRIPTION");
+        const auto d = t->lastAttribute("DESCRIPTION");
         // No DESCRIPTION attribute: the string table's thing.db:<name>Description, only for things with a weight.
         const std::string id = d ? std::string(*d) : weightOf(item.typeId) ? "thing.db:" + t->name + "Description" : "";
         if (!id.empty()) {
@@ -2080,9 +2135,16 @@ void Inventory::stopIdentify()
 {
     identify_ = false;
     identified_.reset();
+    identifiedStock_.reset();
 }
 
-std::optional<int> Inventory::identifyCursor(float x, float y, int w, int h) const
+void Inventory::identifyStock(std::optional<nox::client::TradeItem> item)
+{
+    identified_.reset();
+    identifiedStock_ = std::move(item);
+}
+
+std::optional<int> Inventory::identifyCursor(float x, float y, int w, int h, bool overStock) const
 {
     if (!identify_ || state_ != 2) {
         return std::nullopt;
@@ -2099,6 +2161,6 @@ std::optional<int> Inventory::identifyCursor(float x, float y, int w, int h) con
     if (in(kDoll, px, py)) {
         return std::nullopt;
     }
-    return 7; // IdentifyNo
+    return overStock ? 6 : 7; // (IdentifyNo)
 }
 } // namespace noxsdl

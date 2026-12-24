@@ -6,8 +6,11 @@
 #include "effects.hpp"
 
 #include "effects_draw.hpp"
+#include "light_receivers.hpp"
+#include "missile_lights.hpp"
 
 #include "noxcore/net/fx.hpp"
+#include "noxcore/server/physics.hpp"
 #include "noxcore/util/random.hpp"
 
 #include <algorithm>
@@ -15,6 +18,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <numbers>
+#include <utility>
 
 namespace noxsdl {
 
@@ -22,25 +26,6 @@ namespace {
 
 namespace msg = nox::net::msg;
 using nox::net::Op;
-
-/// sincosTable16: 256 directions of (cos, sin) x 16, rounded.
-struct Direction {
-    std::int32_t cos = 0;
-    std::int32_t sin = 0;
-};
-const std::array<Direction, 256>& directions()
-{
-    static const auto table = [] {
-        std::array<Direction, 256> t{};
-        for (std::size_t i = 0; i < t.size(); ++i) {
-            const double a = 2 * std::numbers::pi * static_cast<double>(i) / 256.0;
-            t[i] = {static_cast<std::int32_t>(std::lround(16 * std::cos(a))),
-                    static_cast<std::int32_t>(std::lround(16 * std::sin(a)))};
-        }
-        return t;
-    }();
-    return table;
-}
 
 /// The core and glow colours each spark DRAW function passes to the spark draw (the exe's colours).
 std::optional<std::pair<SDL_Color, SDL_Color>> sparkPalette(std::string_view draw)
@@ -121,6 +106,9 @@ void Effects::clear()
     puffs_.clear();
     spawners_.clear();
     rays_.clear();
+    beamLights_.clear();
+    manaCharges_.clear();
+    manaBursts_.clear();
     orbs_.clear();
     sentryRays_.clear();
     drawableFx_.clear();
@@ -415,7 +403,7 @@ void Effects::addAnimation(std::string_view name, int x, int y, int z, std::uint
         }
     }
     if (const auto* def = things_.findThing(name); def && length == 30) {
-        if (const auto life = def->attribute("LIFETIME")) {
+        if (const auto life = def->lastAttribute("LIFETIME")) {
             length = static_cast<std::uint32_t>(std::max(1, std::atoi(std::string(*life).c_str())));
         }
     }
@@ -590,8 +578,8 @@ void Effects::spawn(const nox::client::FxEvent& fx, std::uint32_t frame)
                 const int radius = manaBombOutRadius_;
                 for (int i = 0; i < 150; ++i) {
                     const int r = std::min(random(0, radius) + radius / 4, radius);  // from a quarter of the radius out to the edge
-                    const auto& d = directions()[static_cast<std::size_t>(random(0, 255))];
-                    Spark& s = addSpark(*type, d.cos * r / 16 + m->x, d.sin * r / 16 + m->y, frame);
+                    const auto [c, s16] = nox::server::sinCos16(random(0, 255));
+                    Spark& s = addSpark(*type, c * r / 16 + m->x, s16 * r / 16 + m->y, frame);
                     s.angle = 0;
                     s.speed = 0;
                     s.death = frame + static_cast<std::uint32_t>(random(30, 40));
@@ -608,6 +596,14 @@ void Effects::spawn(const nox::client::FxEvent& fx, std::uint32_t frame)
         break;
     case Op::FxWhiteFlash:
         whiteFlash_.trigger();
+        // (The message has no place the game reads. The charge is taken away when its caster has 14 mana left,
+        // up to half a second before the bomb goes off, so of several it's the one longest gone; the other flashes are a
+        // mode's or a script's.)
+        std::erase_if(manaCharges_, [frame](const auto& c) { return frame - c.second.frame > 24; });
+        if (const auto gone = std::ranges::min_element(manaCharges_, {}, [](const auto& c) { return c.second.frame; }); gone != manaCharges_.end()) {
+            manaBursts_.push_back({gone->second.x, gone->second.y, frame});
+            manaCharges_.erase(gone);
+        }
         break;
     case Op::FxArrowTrap:
         if (const auto* m = std::get_if<msg::FxArrowTrap>(&fx.fx)) {
@@ -747,7 +743,6 @@ void Effects::step(std::uint32_t frame)
     });
 
     // Each spark as its draw function moves it every frame.
-    const auto& dirs = directions();
     std::vector<std::pair<int, int>> splashes;
     for (Spark& s : sparks_) {
         s.prevX = static_cast<float>(s.fx >> 12);
@@ -768,8 +763,9 @@ void Effects::step(std::uint32_t frame)
             continue;
         }
         // Along its angle: the table is x16, so speed is in 1/256 units a frame (fx is 1/4096).
-        s.fx += dirs[s.angle].cos * s.speed;
-        s.fy += dirs[s.angle].sin * s.speed;
+        const auto [c, s16] = nox::server::sinCos16(s.angle);
+        s.fx += c * s.speed;
+        s.fy += s16 * s.speed;
         s.z = static_cast<std::int16_t>(s.z + s.velZ);
         if (s.z < 0) {
             // Bounce, keeping 9/10 of the speed, until it's too slow to leave the ground.
@@ -990,10 +986,9 @@ void Effects::stepParticles(std::uint32_t /*frame*/)
         it = keep ? std::next(it) : spawners_.erase(it);
     }
 
-    // Forget drawables that are gone.
-    if (anchors_) {
-        std::erase_if(anchorsAtStep_, [&](const auto& e) { return !anchors_->contains(e.first); });
-    }
+    // Forget those nothing followed this step: one given particles again later starts from where it
+    // is then, not from where the last ones ended.
+    std::erase_if(anchorsAtStep_, [&](const auto& e) { return !moved.contains(e.first); });
 }
 
 void Effects::update(double time, const Anchors& anchors, SpriteCache* sprites)
@@ -1017,6 +1012,7 @@ void Effects::update(double time, const Anchors& anchors, SpriteCache* sprites)
         }
         step(frame);
     }
+    std::erase_if(manaBursts_, [&](const ManaBomb& b) { return time < b.frame - 1.0 || time > b.frame + kManaBurstFrames; });
     sprites_ = nullptr;
 }
 
@@ -1096,20 +1092,8 @@ void Effects::sortOverScene()
         l.shown = sortEffect(l.fade, tailArt(static_cast<int>(l.kind)), l.x1, l.y1, 0);
     }
     for (Ray& r : rays_) {
-        if (!r.mid) {
-            // Made once both its ends are known (the game makes none without them).
-            const auto a = endPoint(r.from);
-            const auto b = endPoint(r.to);
-            if (!a || !b) {
-                r.shown = false;
-                continue;
-            }
-            const int ax = static_cast<int>(a->x);
-            const int ay = static_cast<int>(a->y);
-            r.mid = SDL_Point{(static_cast<int>(b->x) - ax) / 2 + ax, (static_cast<int>(b->y) - ay) / 2 + ay};
-        }
-        r.shown = sortEffect(r.fade, rayArt(static_cast<int>(r.kind)), static_cast<float>(r.mid->x),
-                             static_cast<float>(r.mid->y), 0);
+        r.shown = placeRay(r) && sortEffect(r.fade, rayArt(static_cast<int>(r.kind)), static_cast<float>(r.mid->x),
+                                            static_cast<float>(r.mid->y), 0);
     }
     const TypeArt* killer = killers_.empty() ? nullptr : art_.get(killerArt_, "UndeadKiller");
     for (UndeadKiller& k : killers_) {
@@ -1200,10 +1184,12 @@ void Effects::sceneSprites(SpriteCache& sprites, std::vector<MapView::SceneSprit
         }
         float x = a.x;
         float y = a.y;
+        const Anchor* on = nullptr;
         if (a.follow != 0 && anchors_) {
             if (const auto it = anchors_->find(a.follow); it != anchors_->end()) {
-                x = it->second.x;
-                y = it->second.y + 3;  // y + 3, as SphericalShieldDraw places it
+                on = &it->second;
+                x = on->x;
+                y = on->y + 3;  // y + 3, as SphericalShieldDraw places it
             }
         }
         out.push_back({y, x - a.art->halfWidth, y - a.art->halfHeight - a.art->z - a.z, s, x, y});
@@ -1216,6 +1202,9 @@ void Effects::sceneSprites(SpriteCache& sprites, std::vector<MapView::SceneSprit
         tag(out.back(), a.fade, a.art, a.z, !a.art->fades);
         out.back().drawnImage = &a.drawn;
         out.back().notesImage = a.art->fades;
+        if (const TypeArt* creature = on ? art_.get(on->typeId) : nullptr; creature && !lies(*creature, on->animState, 0)) {
+            out.back().litAs = {creature, on->x, on->y, on->z}; // (it would be in its creature's own shadow)
+        }
     }
 
     rainSprites(out);  // the vortex and rain orbs
@@ -1276,9 +1265,9 @@ void Effects::sceneSprites(SpriteCache& sprites, std::vector<MapView::SceneSprit
                 if (index >= frames) {
                     index %= frames;
                 }
-                const auto& d = directions()[i * 10];
-                const float x = fx + static_cast<float>(d.cos * 2);  // the table is x16: 32 units out
-                const float y = fy + static_cast<float>(d.sin * 2);
+                const auto [c, s] = nox::server::sinCos16(static_cast<int>(i * 10));
+                const float x = fx + static_cast<float>(c * 2);  // the table is x16: 32 units out
+                const float y = fy + static_cast<float>(s * 2);
                 if (x >= 0 && x < 0x1700 && y >= 0 && y < 0x1700) {  // on the map (0x1700: 256 tiles of 23 units)
                     add(anim.frames[index], x, y, *effect, 255);
                 }
@@ -1426,7 +1415,7 @@ void Effects::drawParticles(SDL_Renderer* renderer, const Camera& camera, const 
     // lightning keeps a thousand sparks about, an explosion hundreds of particles: one draw each
     // halved the frame rate), the dots over the glows; else one by one as the game drew them.
     const bool batched = fxdraw::DotBatch::batched();
-    fxdraw::DotBatch batch;
+    auto& batch = fxdraw::detail::scratch<fxdraw::DotBatch>();
     // (The particles without a drawable: the game's pass over the scene draws them wherever they
     // are, over the black too; noxsdl only where the eye sees their ground point, a deliberate
     // deviation. A sorted one, again for the bloom, if the scene drew it.)
@@ -1517,10 +1506,12 @@ void Effects::drawParticles(SDL_Renderer* renderer, const Camera& camera, const 
     }
 }
 
-void Effects::lights(std::vector<LightSource>& out, bool glowLights) const
+void Effects::lights(std::vector<LightSource>& out, bool glowLights, bool dynamicShadows) const
 {
+    // Dynamic shadows: how high the beams, the orbs and the magic's tails are drawn (about).
+    constexpr float kBeamHeight = 20;
     // add: the light of a thing type that gives one (LIGHTINTENSITY over 1); the seed varies its flicker.
-    const auto add = [&](const TypeArt* art, float x, float y, std::uint32_t seed) {
+    const auto add = [&](const TypeArt* art, float x, float y, std::uint32_t seed, float height = LightSource::kDefaultHeight) {
         if (!art || art->lightIntensity <= 1) {
             return;
         }
@@ -1531,6 +1522,7 @@ void Effects::lights(std::vector<LightSource>& out, bool glowLights) const
         l.color = art->lightColor;
         l.flicker = art->flicker;
         l.seed = seed;
+        l.height = height;
         out.push_back(l);
     };
     // A glow of radius r and intensity g (the centre adds colour x g / 256) as a light on the
@@ -1554,7 +1546,7 @@ void Effects::lights(std::vector<LightSource>& out, bool glowLights) const
         const std::size_t before = out.size();
         const float x = static_cast<float>(s.fx >> 12);
         const float y = static_cast<float>(s.fy >> 12);
-        add(s.type->art, x, y, s.start ^ s.death);
+        add(s.type->art, x, y, s.start ^ s.death, static_cast<float>(s.z + s.zBase));
         if (s.lightColor && out.size() > before) {
             out.back().color = *s.lightColor; // Draw_LightSetColor on the spawned spark
         }
@@ -1582,7 +1574,25 @@ void Effects::lights(std::vector<LightSource>& out, bool glowLights) const
         }
         // Lightning and energy bolts: lights every 32 units along the beam, in the core glow's
         // colour (drawLightning), brighter for a wider bolt; they overlap into a bright band
-        // about 60 units each side.
+        // about 60 units each side. (Dynamic shadows: dimmer, or they'd fill the shadows its BeamLights throw.)
+        constexpr float kBandLeft = 0.4f;
+        if (dynamicShadows) {
+            for (const BeamLight& b : beamLights_) {
+                constexpr float kAcross = 12; // about as far as the bolt strays
+                const float along = 1.5f * kAcross * sway(time_, b.seed);
+                const float across = kAcross * sway(time_, b.seed + 1);
+                LightSource l;
+                l.x = b.at.x;
+                l.y = b.at.y;
+                // (Its waver's: never into a wall, or over one.)
+                l.waver = LightSource::Waver{.x = b.way.x * along - b.way.y * across, .y = b.way.y * along + b.way.x * across};
+                l.intensity = b.intensity * (0.6f + 0.4f * b.strength);
+                l.color = dimmed(b.color, b.strength * (0.88f + 0.12f * sway(time_, b.seed + 2)));
+                l.height = kBeamHeight;
+                l.fromEdge = true;
+                out.push_back(l);
+            }
+        }
         for (const Ray& r : rays_) {
             Rgb color;
             float intensity = 24;
@@ -1606,6 +1616,9 @@ void Effects::lights(std::vector<LightSource>& out, bool glowLights) const
             if (!a || !b) {
                 continue;
             }
+            if (dynamicShadows) {
+                color = dimmed(color, kBandLeft);
+            }
             const float length = std::hypot(b->x - a->x, b->y - a->y);
             const int steps = std::max(1, static_cast<int>(length / 32));
             for (int i = 0; i <= steps; ++i) {
@@ -1615,6 +1628,8 @@ void Effects::lights(std::vector<LightSource>& out, bool glowLights) const
                 l.y = a->y + (b->y - a->y) * f;
                 l.intensity = intensity;
                 l.color = color;
+                l.height = kBeamHeight;
+                l.chained = true;
                 out.push_back(l);
             }
         }
@@ -1633,6 +1648,9 @@ void Effects::lights(std::vector<LightSource>& out, bool glowLights) const
         light.y = l.y1;
         light.intensity = left * 20 / static_cast<float>(l.end - l.start);
         light.color = l.kind == TailLink::Kind::Magic ? Rgb{128, 128, 255} : Rgb{255, 128, 50};
+        light.height = kBeamHeight;
+        light.chained = true;
+        light.shadowless = true;
         out.push_back(light);
     }
     if (const TypeArt* killer = killers_.empty() ? nullptr : art_.get(killerArt_, "UndeadKiller")) {
@@ -1642,7 +1660,27 @@ void Effects::lights(std::vector<LightSource>& out, bool glowLights) const
         }
     }
     for (const Animation& a : animations_) {
+        const std::size_t before = out.size();
         add(a.art, a.x, a.y, a.seed);
+        if (dynamicShadows && out.size() > before) {
+            const auto gone = static_cast<float>((time_ - a.start) / std::max(1.0, static_cast<double>(a.end) - a.start));
+            if (const auto now = blastLight(a.art->name, gone)) {
+                out.back().intensity = now->intensity;
+                out.back().color = now->color.value_or(out.back().color);
+                out.back().further = now->further;
+            }
+        }
+    }
+    if (dynamicShadows) {
+        for (const ManaBomb& b : manaBursts_) {
+            const MissileLight now = manaBurst(static_cast<float>(time_ - b.frame) / kManaBurstFrames);
+            LightSource l;
+            l.x = static_cast<float>(b.x);
+            l.y = static_cast<float>(b.y);
+            l.intensity = now.intensity;
+            l.color = now.color.value_or(l.color);
+            out.push_back(l);
+        }
     }
     if (const TypeArt* effect = summons_.empty() ? nullptr : art_.get(summonArt_, "SummonEffect")) {
         for (const Summon& m : summons_) {
@@ -1650,7 +1688,7 @@ void Effects::lights(std::vector<LightSource>& out, bool glowLights) const
         }
     }
     for (const Orb& o : orbs_) {
-        add(o.art, static_cast<float>(o.x), static_cast<float>(o.y), static_cast<std::uint32_t>(o.targetX ^ o.y));
+        add(o.art, static_cast<float>(o.x), static_cast<float>(o.y), static_cast<std::uint32_t>(o.targetX ^ o.y), kBeamHeight);
     }
 }
 

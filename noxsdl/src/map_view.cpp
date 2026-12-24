@@ -2,14 +2,20 @@
 // the sorted scene (map_view.hpp describes the tile and wall layout rules).
 #include "map_view.hpp"
 
+#include "outdoors.hpp"
+
 #include "cursor.hpp"
 #include "draw_scale.hpp"
 #include "effects_draw.hpp"
+#include "light_occluders.hpp"
+#include "light_receivers.hpp"
+#include "mana_glow.hpp"
 
 #include "pending_look.hpp"
 #include "player_art.hpp"
 #include "wall_slot.hpp"
 
+#include "noxcore/map/map_objects.hpp"
 #include "noxcore/audio/sound_names.hpp"
 #include "noxcore/io/byte_reader.hpp"
 #include "noxcore/map/objects.hpp"
@@ -23,6 +29,7 @@
 #include <format>
 #include <limits>
 #include <map>
+#include <utility>
 
 namespace noxsdl {
 
@@ -48,6 +55,23 @@ bool cellInView(float x, float y, const Camera& camera, float margin = 0)
 {
     return !(x + kCell < camera.left() - margin || x > camera.right() + margin || y + kCell < camera.top() - margin ||
              y > camera.bottom() + margin);
+}
+
+/// The generic drawable draw notes the size of each image it draws on the drawable (its sight
+/// test's box from then on): the image's height less what sinks below the floor, nothing noted
+/// when all of it does. The drawn box, an HD image's own crop too (not Sprite::original): in the
+/// game the box is always the art drawn, so nothing comes into sight at the screen's edge with
+/// pixels already showing.
+void noteImage(nox::client::DrawnImage& d, const Sprite& s, float z)
+{
+    int h = static_cast<int>(s.height);
+    if (z < 0) {
+        h += static_cast<int>(z);
+        if (h < 1) {
+            return;
+        }
+    }
+    d = {true, static_cast<std::uint16_t>(s.width), static_cast<std::uint16_t>(h)};
 }
 
 /// A wall kind's images for direction `dir`, variant `variant` (a windowed piece's variant past
@@ -198,8 +222,8 @@ MapView::MapView(const nox::map::MapFile& map, const nox::things::ThingDb& thing
     constexpr std::array<std::string_view, 4> kLockNames = {"DoorLockSilverSW", "DoorLockSilverSE", "DoorLockGoldSW",
                                                             "DoorLockGoldSE"};
     for (std::size_t i = 0; i < kLockNames.size(); ++i) {
-        const auto def = std::ranges::find(things_.images, kLockNames[i], &nox::things::ImageDef::name);
-        lockImages_[i] = def != things_.images.end() && def->image ? &*def->image : nullptr;
+        const auto* def = things_.findImage(kLockNames[i]);
+        lockImages_[i] = def && def->image ? &*def->image : nullptr;
     }
 }
 
@@ -223,29 +247,22 @@ void MapView::loadObjects(const nox::map::MapFile& map)
     const nox::things::ModifierDb& modifiers = *modifiers_;
     const ObjectSet objectSet = objectSet_;
     doorWalls_.reset();
+    openSky_.reset();
+    lamplight_.reset();
     // Top-level objects only: inventory records follow their owner and aren't drawn.
-    const auto toc = nox::map::decodeSection<nox::map::ObjectTOC>(map);
-    std::map<std::uint16_t, std::string_view> typeNames;
-    for (const auto& e : toc.entries) {
-        typeNames[e.id] = e.name;
-    }
-    const auto records = nox::map::decodeSection<nox::map::ObjectData>(map).records;
-    std::vector<nox::map::ObjectXfer> xfers;
-    xfers.reserve(records.size());
-    for (const auto& r : records) {
-        xfers.push_back(nox::map::ObjectXfer::parse(r.data));
-    }
+    const auto [typeNames, records, xfers, tops] = nox::map::decodeObjects(map);
     // The static drawables (the ones the client loads itself) by extent, where a light can aim
     // (Cli_GetStaticDrawableByNetCode: class & (CLIENT_PERSIST | IMMOBILE)).
     std::map<std::uint32_t, std::array<float, 2>> statics;
     // Each top-level object: an ambient sound if its type has an AUDIOLOOP, a light if it is CLASS LIGHT,
     // then its picture if it is drawn at all.
-    for (const auto& root : nox::map::buildObjectTree(xfers)) {
+    for (const auto& root : tops) {
         const auto name = typeNames.find(records[root.record].tocId);
         if (name == typeNames.end()) {
             continue;
         }
-        if (const auto* def = things.findThing(name->second)) {
+        const auto* def = things.findThing(name->second);
+        if (def) {
             if (nox::things::thingClasses(*def) & nox::things::ObjectClass::Door) {
                 // Its leaf's wall cell, as the map loads (drawn by us or sent by the server).
                 const auto& x = xfers[root.record];
@@ -259,7 +276,7 @@ void MapView::loadObjects(const nox::map::MapFile& map)
                 const auto& h = xfers[root.record].header;
                 statics.try_emplace(h.extent, std::array<float, 2>{h.x, h.y});
             }
-            if (const auto loop = def->attribute("AUDIOLOOP")) {
+            if (const auto loop = def->lastAttribute("AUDIOLOOP")) {
                 const auto& h = xfers[root.record].header;
                 constexpr std::uint32_t kLoads = nox::things::ObjectClass::ClientPersist | nox::things::ObjectClass::Immobile;
                 sounds_.push_back({h.extent, h.x, h.y, std::string(*loop), nox::audio::soundId(*loop),
@@ -332,6 +349,7 @@ void MapView::loadObjects(const nox::map::MapFile& map)
             continue;
         }
         Object object{header.x, header.y, header.extent, a, std::nullopt};
+        object.typeId = things.typeId(def);
         object.enabled = (flags & kObjectEnabled) != 0; // the server may turn it on later
         object.dead = (flags & 0x8000u) != 0;
         if (a->drawFn == DrawFn::StaticRandom && !a->draw.images.empty()) {
@@ -377,29 +395,16 @@ void MapView::loadObjects(const nox::map::MapFile& map)
                 }
             }
         } else if (a->itemColours != ItemColours::None) {
-            // Weapon and Armor xfers name the item's four modifiers.
-            std::optional<std::array<std::uint8_t, 4>> ids;
+            // The record names the item's four modifiers (a team base's colour is one).
+            RecordLook item;
             try {
                 const auto& x = xfers[root.record];
-                const auto data = nox::map::xfer::decode(a->xfer, x.xferVersion, x.extra, {a->classes, a->subclasses},
-                                                         x.extraOffset());
-                const nox::map::xfer::Modifiers* names = nullptr;
-                if (const auto* w = std::get_if<nox::map::xfer::Weapon>(&data)) {
-                    names = &w->modifiers;
-                } else if (const auto* ar = std::get_if<nox::map::xfer::Armor>(&data)) {
-                    names = &ar->modifiers;
-                }
-                if (names) {
-                    ids.emplace();
-                    for (std::size_t i = 0; i < 4; ++i) {
-                        const auto* m = (*names)[i].empty() ? nullptr : modifiers.findModifier((*names)[i]);
-                        (*ids)[i] = m ? m->id : std::uint8_t{0xFF};  // 0xFF: no modifier in that slot
-                    }
-                }
+                item = recordLook(*a, nox::map::xfer::decode(a->xfer, x.xferVersion, x.extra, {a->classes, a->subclasses}, x.extraOffset()),
+                                  {}, things, modifiers);
             } catch (const std::exception&) {
                 // Colours from the definition only.
             }
-            object.colours = itemMaterials(*a, ids ? &*ids : nullptr, modifiers);
+            object.colours = itemMaterials(*a, item.modifiers ? &*item.modifiers : nullptr, modifiers);
         }
         if (a->xfer == "DoorXfer") {
             // DoorDraw shows image[angle]; the map gives the angle it starts at.
@@ -466,6 +471,10 @@ void MapView::indexObjects()
     }
     // Where they stand (objects never move: setStatics and setDoorAngles change their state).
     objectGrid_.build(objects_.size(), [&](std::size_t i) { return std::pair{objects_[i].x, objects_[i].y}; });
+    objectWidest_ = 32;
+    for (const Object& o : objects_) {
+        objectWidest_ = std::max(objectWidest_, o.art->extentBox ? std::abs(o.art->extentWidth) + std::abs(o.art->extentHeight) : o.art->extentRadius);
+    }
     shadowGrid_.build(shadowObjects_.size(), [&](std::size_t k) { return std::pair{objects_[shadowObjects_[k]].x, objects_[shadowObjects_[k]].y}; });
     lightGrid_.build(lights_.size(), [&](std::size_t i) { return std::pair{lights_[i].light.x, lights_[i].light.y}; });
     // (Sources sharing an extent share one loop, Audio::loop's key, whose volume the last of them
@@ -476,14 +485,13 @@ void MapView::indexObjects()
         [&](std::size_t i) { return soundsByExtent_.find(sounds_[i].extent)->second.size() > 1; });
     // sightBlockers' numbering: which shadow objects give a blocker (a door but a gate, a box, a
     // circle: as sightBlockers asks), and how far any reaches from its place.
-    constexpr std::uint32_t kGate = 4;
     shadowBlockersBefore_.assign(shadowObjects_.size() + 1, 0);
     shadowBlockerExtents_.clear();
     shadowReach_ = 0;
     for (std::size_t k = 0; k < shadowObjects_.size(); ++k) {
         const Object& o = objects_[shadowObjects_[k]];
         const bool door = (o.art->classes & oc::Door) != 0;
-        const bool gives = door ? !(o.art->subclasses & kGate) : (o.art->extentBox || o.art->extentRadius > 0);
+        const bool gives = door ? !(o.art->subclasses & nox::things::ObjectSubclass::DoorGate) : (o.art->extentBox || o.art->extentRadius > 0);
         shadowBlockersBefore_[k + 1] = shadowBlockersBefore_[k] + (gives ? 1 : 0);
         if (gives) {
             shadowBlockerExtents_.emplace_back(o.extent, static_cast<std::uint32_t>(k));
@@ -514,6 +522,75 @@ std::span<const std::uint32_t> MapView::lightsNear(float left, float top, float 
     return lightsFound_;
 }
 
+const std::vector<std::uint8_t>& MapView::openSky() const
+{
+    if (!openSky_) {
+        static std::uint64_t made = 0;
+        std::vector<outdoors::Tile> tiles;
+        tiles.reserve(tiles_.size());
+        for (const Tile& t : tiles_) {
+            tiles.push_back({t.x + 23, t.y + 23, t.floor < things_.floors.size() ? outdoors::groundOf(things_.floors[t.floor].name) : outdoors::Ground::None});
+        }
+        std::vector<outdoors::Wall> walls;
+        std::vector<std::uint16_t> doors;
+        walls.reserve(mapWalls_.size());
+        for (const nox::map::Wall& w : mapWalls_) {
+            const std::string_view name = w.material < things_.walls.size() ? std::string_view{things_.walls[w.material].name} : std::string_view{};
+            walls.push_back({w.x, w.y, outdoors::growing(name), outdoors::seenOver(name)});
+        }
+        for (int y = 0; y < outdoors::kCells; ++y) {
+            for (int x = 0; x < outdoors::kCells; ++x) {
+                if (doorWalls_.test(wallKey(x, y))) {
+                    doors.push_back(static_cast<std::uint16_t>(x | y << 8));
+                }
+            }
+        }
+        std::vector<outdoors::Tree> trees;
+        for (const Object& o : objects_) {
+            if (o.art && outdoors::tree(o.art->name)) {
+                trees.push_back({o.x, o.y});
+            }
+        }
+        openSky_ = outdoors::find(tiles, walls, doors, trees);
+        openSkySerial_ = ++made;
+    }
+    return *openSky_;
+}
+
+const std::vector<LightSource>& MapView::crystalLights() const
+{
+    if (!crystalLights_) {
+        std::vector<CrystalTile> crystal;
+        for (const Tile& t : tiles_) {
+            if (t.floor < things_.floors.size() && isCrystal(things_.floors[t.floor].name)) {
+                crystal.push_back({t.x + kHalf, t.y + kHalf, things_.floors[t.floor].name == "CrystalBlue"});
+            }
+        }
+        crystalLights_ = crystalFloorLights(crystal);
+    }
+    return *crystalLights_;
+}
+
+const Lamplight& MapView::lamplight() const
+{
+    if (!lamplight_) {
+        std::vector<Lamplight::Point> floor;
+        floor.reserve(tiles_.size());
+        for (const Tile& t : tiles_) {
+            floor.push_back({t.x + 23, t.y + 23});
+        }
+        std::vector<Lamplight::Lamp> lamps;
+        for (const MapLight& l : lights_) {
+            if (l.enabled && !l.light.anti && l.light.intensity > 1) {
+                const float intensity = std::min(l.light.intensity, LightSource::kMaxIntensity);
+                lamps.push_back({l.light.x, l.light.y, lightRadius(intensity), std::min(intensity / 31, 1.0f) * AutoAmbient::bright(l.light.color) / 255});
+            }
+        }
+        lamplight_.emplace(floor, lamps);
+    }
+    return *lamplight_;
+}
+
 void MapView::tilesNear(float left, float top, float right, float bottom) const
 {
     if (tileGridStale_ || tileGrid_.size() != tiles_.size()) {
@@ -538,11 +615,18 @@ void MapView::addMapLight(const TypeArt& art, const nox::map::ObjectXfer& xfer, 
     light.flicker = art.flicker;
     light.cone = art.lightCone; // (its type's cone; an InvisibleLight's own block replaces it)
     light.seed = header.extent;
+    light.owner = LightSource::mapOwner(header.extent);
+    light.live = false;
+    light.fire = (art.classes & nox::things::ObjectClass::Fire) != 0;
+    light.mana = givesMana(art);
+    light.carried = light.glow = light.shadowless = art.foundByGlow; // (as in frameLights)
     MapLight entry{header.extent, {}, clientLoaded};
     // A light shines only while its drawable is enabled (cliLight16), as the map
     // has it until the server says otherwise.
     entry.enabled = (flags & kObjectEnabled) != 0;
-    if (art.xfer == "InvisibleLightXfer") {
+    if (art.xfer != "InvisibleLightXfer") {
+        light.height = art.zSizeMax; // (a torch's or candle's own; a ColorLight has none)
+    } else {
         // ColorLight and friends: the map stores the whole light block (XFerInvLight); the client
         // loads it as is (colorLightClientLoad).
         try {
@@ -628,12 +712,18 @@ void MapView::setStatics(const std::map<std::uint16_t, nox::client::StaticObject
     // Each extent's state goes to its own object, sounds and light, whatever else is applied, and
     // applying one again changes nothing: all of them, or those written since the last call.
     const auto apply = [&](std::uint16_t extent, const nox::client::StaticObjectState& s) {
+        if (s.buffs.value_or(0u) != 0) {
+            enchantedStatics_.insert(extent);
+        } else {
+            enchantedStatics_.erase(extent);
+        }
         const auto it = objectIndex_.find(extent);
         Object* o = it == objectIndex_.end() ? nullptr : &objects_[it->second];
         if (o) {
             o->enabled = s.enabled.value_or(o->enabled);
             o->frame = s.frame ? s.frame : o->frame;
             o->lockMark = s.lockMark.value_or(o->lockMark);
+            o->buffs = s.buffs.value_or(o->buffs);
             if (s.xStatus && *s.xStatus != o->xStatus) {
                 o->xStatus = *s.xStatus;
                 o->xStatusSince = time_;
@@ -660,6 +750,7 @@ void MapView::setStatics(const std::map<std::uint16_t, nox::client::StaticObject
     };
     const std::size_t from = staticsSeen_.count;
     if (applyAll(staticsSeen_, changed)) {
+        enchantedStatics_.clear();
         for (const auto& [extent, s] : statics) {
             apply(extent, s);
         }
@@ -759,12 +850,11 @@ void MapView::setDoorAngles(const std::map<std::uint16_t, std::uint8_t>& angles,
 void MapView::sightBlockers(std::vector<SightMap::Blocker>& out, const std::set<std::uint32_t>* liveCodes,
                             const std::array<float, 4>* area) const
 {
-    constexpr std::uint32_t kGate = 4; // the GATE subclass: bars you see through
     const auto add = [&](std::size_t i, std::int32_t id) {
         const Object& o = objects_[i];
         const std::uint32_t key = SightMap::mapKey(i);
         if (o.art->classes & nox::things::ObjectClass::Door) {
-            if (!(o.art->subclasses & kGate)) {
+            if (!(o.art->subclasses & nox::things::ObjectSubclass::DoorGate)) {
                 const SDL_Point leaf = doorLeaf(o.doorAngle.value_or(0));
                 out.push_back({o.x, o.y, o.x + static_cast<float>(leaf.x), o.y + static_cast<float>(leaf.y), 0, 0, 0, key, id});
             }
@@ -813,14 +903,33 @@ void MapView::sightBlockers(std::vector<SightMap::Blocker>& out, const std::set<
     }
 }
 
-bool MapView::objectSeen(std::size_t index, const SightMap* sight) const
+bool MapView::goesWithoutShadow(const Object& o, SpriteCache& sprites) const
+{
+    return withoutShadows_ && o.look == 0 && castsShadow(*o.art, sprites) && !lies(*o.art, 0, o.xStatus);
+}
+
+std::int32_t MapView::pictureOf(const Object& o, const nox::things::ImageRef& ref, SpriteCache& sprites) const
+{
+    const std::int32_t index = sprites.indexOf(ref);
+    return goesWithoutShadow(o, sprites) ? sprites.withoutShadow(index, !o.layers.empty() || o.colours.has_value()) : index;
+}
+
+std::int32_t MapView::pictureOf(const PlacedObject& placed, SpriteCache& sprites) const
+{
+    const Object& o = objects_[placed.index];
+    const auto* image = o.layers.empty() ? mapObjectImage(*o.art, o.extent, o.doorAngle, o.frame, o.enabled, o.xStatus, o.xStatusSince, time_) : nullptr;
+    return image ? pictureOf(o, *image, sprites) : -1;
+}
+
+bool MapView::objectSeen(std::size_t index, const SightMap* sight, bool onScreen) const
 {
     // (The map's objects stand on the floor: height 0.)
     if (!sight || index >= objects_.size()) {
         return true;
     }
     const Object& o = objects_[index];
-    return sight->drawableSeen(*o.art, SightMap::mapKey(index), o.x, o.y, 0, o.doorAngle.value_or(0), o.drawn);
+    return onScreen ? sight->drawableSeenOnScreen(*o.art, SightMap::mapKey(index), o.x, o.y, 0, o.doorAngle.value_or(0), o.drawn)
+                    : sight->drawableSeen(*o.art, SightMap::mapKey(index), o.x, o.y, 0, o.doorAngle.value_or(0), o.drawn);
 }
 
 void MapView::setWallState(const std::set<std::uint16_t>& destroyed, const std::set<std::uint16_t>& opened,
@@ -854,6 +963,9 @@ void MapView::setTile(int gx, int gy, const nox::map::FloorTile* tile)
     const std::int32_t key = keyOf(gx, gy);
     const auto it = tileIndex_.find(key);
     tileGridStale_ = true; // (tiles_ changes below)
+    crystalLights_.reset();
+    openSky_.reset();
+    lamplight_.reset();
     // HD water's look over the tiles (once scanned): this place's water taken out, and put back
     // below; the anchor learnt again only if a tile of the water floor's own came or went.
     std::optional<water::Coverage::Tile> before;
@@ -918,6 +1030,7 @@ void MapView::setWalls(const std::vector<nox::map::Wall>& walls, const nox::map:
     for (const auto& s : secret.walls) {
         secret_.emplace_back(wallKey(s.pos.x, s.pos.y), (s.flags & 8) != 0);
     }
+    openSky_.reset();
     setWallState({}, {}, {}, {});
 }
 
@@ -1037,12 +1150,20 @@ void MapView::listDoors()
     }
 }
 
+namespace {
+
+/// drawSprite's pivot when there's none: the image's own middle.
+constexpr float kNoPivot = std::numeric_limits<float>::quiet_NaN();
+
+} // namespace
+
 void MapView::drawSprite(SDL_Renderer* renderer, SpriteCache& sprites, const Camera& camera, const Sprite& s,
                          float x, float y, Rgb light, float clipLeft, float clipRight, std::uint8_t alpha,
                          bool bloom, float clipBottom, std::uint8_t look, std::int32_t image, float drawScale, float pivotX,
-                         float pivotY) const
+                         float pivotY, bool frame) const
 {
-    SDL_FRect dst = camera.toScreen(x + s.offsetX, y + s.offsetY, s.width, s.height);
+    SDL_FRect dst = frame ? camera.frameToScreen(x, y, s.offsetX, s.offsetY, s.width, s.height)
+                          : camera.toScreen(x + s.offsetX, y + s.offsetY, s.width, s.height);
     if (drawScale != 1.0f) {
         // (A mode's draw scale: about its drawable's pivot, or without one the image's middle.)
         drawscale::Point pivot{dst.x + dst.w / 2, dst.y + dst.h / 2};
@@ -1090,6 +1211,13 @@ void MapView::drawSprite(SDL_Renderer* renderer, SpriteCache& sprites, const Cam
         }
         src.h *= (bottom - dst.y) / dst.h;
         dst.h = bottom - dst.y;
+    }
+    if (relief_ && look == 0) {
+        if (standRight_) {
+            relief_->add(*drawn, src, dst, light, alpha, stand_, *standRight_, standSplit_, camera);
+        } else {
+            relief_->add(*drawn, src, dst, light, alpha, stand_);
+        }
     }
     drawn->scale = drawn->hd ? SDL_SCALEMODE_LINEAR : camera.artScaleMode();
     SDL_SetTextureColorMod(drawn->texture, light[0], light[1], light[2]);
@@ -1153,22 +1281,66 @@ bool MapView::frontWall(const nox::map::Wall& w, float eyeX, float eyeY) const
     return faces(kWallBase[dir]) || (dir >= 7 && dir <= 10 && faces(kWallBase[dir + 4]));
 }
 
-void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCache& sprites,
-                        std::span<const SceneSprite> extra, const std::set<std::uint32_t>* liveCodes,
-                        const LightMap* light, const SightMap* sight) const
+/// The light on the scene's things and walls: with dynamic shadows, where each is looked at for them
+/// (light_receivers.hpp).
+class MapView::SceneLight {
+public:
+    SceneLight(const MapView& view, SpriteCache& sprites, const LightMap* light, float eyeX, float eyeY)
+        : light_(light), shadowed_(light && light->shadowed()), receivers_(view, view.things_, sprites, eyeX, eyeY)
+    {
+    }
+    /// Whether it's dynamic shadows' light.
+    bool shadowed() const { return shadowed_; }
+    /// The light at (x, y); none: full bright.
+    Rgb at(float x, float y) const { return light_ ? light_->sample(x, y) : Rgb{255, 255, 255}; }
+    /// On `thing`; with no shadows, or none of a type, as the floor at (x, y).
+    Rgb on(const LitAs& thing, float x, float y)
+    {
+        if (!shadowed_ || !thing.art) {
+            return at(x, y);
+        }
+        // (A creature's layers and its enchantments come one after another: worked out once.)
+        if (thing != lit_) {
+            lit_ = thing;
+            litBy_ = light_->sample(receivers_.thing(*thing.art, thing.x, thing.y, thing.z, thing.doorAngle));
+        }
+        return litBy_;
+    }
+    /// (`front`: it's drawn as a front wall.)
+    Rgb onWall(const nox::map::Wall& w, bool front) const
+    {
+        return shadowed_ ? light_->sample(receivers_.wall(w, front)) : at(w.x * kWallCell + 11, w.y * kWallCell + 11);
+    }
+
+private:
+    const LightMap* light_;
+    bool shadowed_;
+    LightReceivers receivers_;
+    LitAs lit_;
+    Rgb litBy_{};
+};
+
+void MapView::sortScene(const Camera& camera, SpriteCache& sprites, std::span<const SceneSprite> extra, const std::set<std::uint32_t>* liveCodes,
+                        const SightMap* sight) const
 {
-    const auto lightAt = [&](float x, float y) { return light ? light->sample(x, y) : Rgb{255, 255, 255}; };
-    bloom_.clear();
     drawnMarkers_.clear();
     constexpr float kMargin = 200; // sprites reach well above and around their position
     const auto visible = [&](float x, float y) {
         return x + kMargin >= camera.left() && x - kMargin <= camera.right() && y + kMargin >= camera.top() &&
                y - kMargin <= camera.bottom();
     };
+    // The map's objects: as far past the view as any of their images drawn yet reaches, and a
+    // margin (one partly on the screen is never left out by where it stands).
+    constexpr float kReachMargin = 64;
+    const float objectMargin = std::max(kMargin, objectReach_) + kReachMargin;
+    const auto objectNear = [&](float x, float y) {
+        return x + objectMargin >= camera.left() && x - objectMargin <= camera.right() && y + objectMargin >= camera.top() &&
+               y - objectMargin <= camera.bottom();
+    };
 
     // The scene's order: the solid walls (WALL flag 4 off) aren't sorted with the
-    // rest. Those that aren't front walls are drawn first, under everything; the front ones last,
-    // over everything (translucent). The see-through walls (fences, cages) are sorted with the
+    // rest. Those that aren't front walls are drawn over the floor's decals and other BELOW
+    // things, under everything else; the front ones last, over everything (translucent). The see-through walls (fences, cages) are sorted with the
     // objects, back to front, a straight one by which side of it we stand on.
     using Item = SceneItem;
     auto& items = sceneItems_;
@@ -1262,33 +1434,20 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
         }
         return sight->visible(e.lightX, e.lightY);
     };
-    // The generic drawable draw notes the size of each image it draws on the drawable (its sight
-    // test's box from then on): the image's height less what sinks below the floor, nothing
-    // noted when all of it does.
-    const auto noteImage = [](nox::client::DrawnImage& d, const Sprite& s, float z) {
-        int h = static_cast<int>(s.height);
-        if (z < 0) {
-            h += static_cast<int>(z);
-            if (h < 1) {
-                return;
-            }
-        }
-        d = {true, static_cast<std::uint16_t>(s.width), static_cast<std::uint16_t>(h)};
-    };
     // The game frame Fade Objects' sort and fade go by (client/fade.hpp).
     const auto frame = static_cast<std::uint32_t>(std::max(time_, 0.0));
     // (The objects near the view from the object grid: those a walk of them all keeps, in its order.)
-    objectGrid_.find(camera.left() - kMargin - 1, camera.top() - kMargin - 1, camera.right() + kMargin + 1,
-                     camera.bottom() + kMargin + 1, near_);
+    objectGrid_.find(camera.left() - objectMargin - 1, camera.top() - objectMargin - 1, camera.right() + objectMargin + 1,
+                     camera.bottom() + objectMargin + 1, near_);
     for (const std::size_t index : near_) {
         const Object& o = objects_[index];
-        if ((o.art->classes & nox::things::ObjectClass::Fire) && !o.enabled) {
-            // A disabled drawable is hidden only when its class has FIRE (an
-            // unlit candle, a flame not yet started); others (VISIBLE_ENABLE gears and pulleys)
-            // stand still, drawn.
-            continue;
+        if (hiddenWhileOff(*o.art, o.enabled)) {
+            continue; // (an unlit candle, a sign turned off; VISIBLE_ENABLE gears are drawn standing still)
         }
-        if (!visible(o.x, o.y) || (liveCodes && liveCodes->contains(o.extent))) {
+        if (withoutShadows_ && shadowOfCaster(*o.art, *art_, sprites)) {
+            continue; // (its caster has one of its own)
+        }
+        if (!objectNear(o.x, o.y) || (liveCodes && liveCodes->contains(o.extent))) {
             continue;
         }
         if (index < pendingHideObject_.size() && pendingHideObject_[index]) {
@@ -1307,8 +1466,11 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
         }
         nox::client::markDrawn(o.fade, frame);
         // An obelisk drawn goes on the minimap (the scene draw, after its DRAW; SUBCLASS
-        // VISIBLE_OBELISK). (One past 0x7FFF has no net code.)
-        if ((o.art->classes & nox::things::ObjectClass::Immobile) && (o.art->subclasses & 0x8u) && o.extent <= 0x7FFFu) {
+        // VISIBLE_OBELISK). (One past 0x7FFF has no net code.) (noxcpp) Only one seen on the
+        // screen: one drawn wholly past its edge is none the game would draw. (One lingering was
+        // marked when it was seen.)
+        if ((o.art->classes & nox::things::ObjectClass::Immobile) && (o.art->subclasses & 0x8u) && o.extent <= 0x7FFFu &&
+            objectSeen(index, sight, true)) {
             drawnMarkers_.push_back(o.extent);
         }
         if (o.fade.lingering && o.art->fades && !o.plate) {
@@ -1381,6 +1543,27 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
     const auto byRow = [](const nox::map::Wall* a, const nox::map::Wall* b) { return a->y != b->y ? a->y < b->y : a->x < b->x; };
     std::ranges::sort(backWalls, byRow);
     std::ranges::sort(frontWalls, byRow);
+    sceneSorted_ = true;
+}
+
+void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCache& sprites,
+                        std::span<const SceneSprite> extra, const std::set<std::uint32_t>* liveCodes,
+                        const LightMap* light, const SightMap* sight) const
+{
+    if (!sceneSorted_) {
+        sortScene(camera, sprites, extra, liveCodes, sight);
+    }
+    sceneSorted_ = false;
+    // (The floor's decals drawn into the floor already, lit with it: drawFloor after sortScene.)
+    const bool decalsInFloor = std::exchange(decalsInFloor_, false);
+    // (From the player's side of the walls: the sight's eye, as a shaken camera may be past one.)
+    SceneLight lit(*this, sprites, light, sight ? static_cast<float>(sight->region().eyeX()) : camera.x,
+                   sight ? static_cast<float>(sight->region().eyeY()) : camera.y);
+    bloom_.clear();
+    using Item = SceneItem;
+    const auto& items = sceneItems_;
+    const auto& backWalls = backWalls_;
+    const auto& frontWalls = frontWalls_;
 
     // `prepare`: its image only made, nothing drawn (batchImages_). `pending`: a session's pending
     // wall (a decoration: no sight, never a front wall, not remembered as seen).
@@ -1445,10 +1628,29 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
         }
         if (const Sprite* s = sprites.get(image.image)) {
             // Lit from the cell's centre (drawWalls: 23x + 11, 23y + 11).
-            drawSprite(renderer, sprites, camera, *s, w.x * kWallCell - 50 + static_cast<float>(image.x),
-                       w.y * kWallCell - 72 - static_cast<float>(image.y),
-                       lightAt(w.x * kWallCell + 11, w.y * kWallCell + 11), columns.first, columns.second,
+            const float x = w.x * kWallCell - 50 + static_cast<float>(image.x);
+            const float y = w.y * kWallCell - 72 - static_cast<float>(image.y);
+            const bool crystal = lit.shadowed() && look == 0 && isCrystal(things_.walls[w.material].name);
+            const float glow = crystal ? 0.9f + 0.1f * manaSwell(time_, 0) : 0; // (all as one)
+            Rgb lightOnIt = lit.onWall(w, front);
+            if (crystal) {
+                // (No darker than its own light.)
+                constexpr std::array<float, 3> kOwn{125, 220, 255};
+                for (std::size_t c = 0; c < 3; ++c) {
+                    lightOnIt[c] = std::max(lightOnIt[c], static_cast<std::uint8_t>(kOwn[c] * glow));
+                }
+            }
+            if (relief_) {
+                std::tie(stand_, standRight_) = Relief::wallStand(w.x, w.y, dir);
+                standSplit_ = w.x * kWallCell + 11.5f;
+            }
+            drawSprite(renderer, sprites, camera, *s, x, y, lightOnIt, columns.first, columns.second,
                        translucent ? 0x80 : 255, false, 1e9f, look, look ? sprites.indexOf(image.image) : -1);
+            standRight_.reset();
+            if (const Sprite* halo = crystal ? sprites.manaHalo(sprites.indexOf(image.image)) : nullptr) {
+                constexpr float kEach = 0.3f; // (they stand close, and each one's lies over the next)
+                drawManaHalo(renderer, camera, *halo, x, y, kEach * glow * (translucent ? 0.5f : 1.0f), columns.first, columns.second);
+            }
         }
     };
 
@@ -1457,20 +1659,6 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
     if (batchImages_ && (sprites.made() != preparedMade_ || view != preparedView_)) {
         // Every image the draw below takes made first, so the new ones go up to the GPU together
         // rather than an upload between draws each (the first look over a big map).
-        const auto prepareObject = [&](const Object& o) {
-            if (o.plate) {
-                return;
-            }
-            if (!o.layers.empty()) {
-                for (const auto& [image, colours] : o.layers) {
-                    colours ? sprites.tinted(image, *colours) : sprites.get(image);
-                }
-                return;
-            }
-            if (const auto image = mapObjectImage(*o.art, o.extent, o.doorAngle, o.frame, o.enabled, o.xStatus, o.xStatusSince, time_)) {
-                o.colours ? sprites.tinted(*image, *o.colours) : sprites.get(*image);
-            }
-        };
         for (const nox::map::Wall* w : backWalls) {
             drawWall(*w, true);
         }
@@ -1480,85 +1668,38 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
             } else if (item.pendingWall) {
                 drawWall(item.pendingWall->wall, true, item.pendingWall);
             } else if (item.object) {
-                prepareObject(*item.object);
+                prepareSceneObject(*item.object, sprites);
             }
         }
         for (const nox::map::Wall* w : frontWalls) {
             drawWall(*w, true);
         }
     }
-    // Back walls first, then everything sorted back to front, then the front walls over it all.
-    for (const nox::map::Wall* w : backWalls) {
-        drawWall(*w);
-    }
-    for (const auto& item : items) {
+    // The floor's decals (unless drawFloor drew them into the floor) and the other BELOW things
+    // first, under every solid wall (the game draws its decals with the floor tiles and its other
+    // BELOW things next, before the walls), then the back walls, the wall hangings, everything
+    // else sorted back to front, and the front walls over it all.
+    const auto drawItem = [&](const Item& item) {
         if (item.wall) {
             drawWall(*item.wall);
         } else if (item.pendingWall) {
             drawWall(item.pendingWall->wall, false, item.pendingWall);
-        } else if (item.extra) {
-            const auto& e = *item.extra;
-            if (e.draw) {
-                e.draw(renderer, camera);
-            } else {
-                drawSprite(renderer, sprites, camera, *e.sprite, e.x, e.y,
-                           e.light ? *e.light : lightAt(e.lightX, e.lightY), -1e9f, 1e9f,
-                           item.alpha >= 0 ? static_cast<std::uint8_t>(item.alpha) : e.alpha, e.bloom, e.clipBottom,
-                           e.pendingLook, e.pendingImage, e.scale, e.pivotX, e.pivotY);
-                if (e.notesImage && e.drawnImage) {
-                    noteImage(*e.drawnImage, *e.sprite, e.sightZ);
-                }
-            }
         } else {
-            const auto& o = *item.object;
-            if (o.plate) {
-                drawPlate(renderer, camera, o);
-                continue;
-            }
-            if (!o.layers.empty()) {
-                // The editor's NPC: its layers back to front, each from the object's origin (NPCDraw).
-                const std::uint8_t alpha = item.alpha >= 0 ? static_cast<std::uint8_t>(item.alpha) : std::uint8_t{255};
-                for (const auto& [image, colours] : o.layers) {
-                    if (const Sprite* s = colours ? sprites.tinted(image, *colours) : sprites.get(image)) {
-                        drawSprite(renderer, sprites, camera, *s, o.x - o.art->halfWidth, o.y - o.art->halfHeight - o.art->z,
-                                   lightAt(o.x, o.y), -1e9f, 1e9f, alpha);
-                    }
-                }
-                continue;
-            }
-            const auto image = mapObjectImage(*o.art, o.extent, o.doorAngle, o.frame, o.enabled, o.xStatus, o.xStatusSince, time_);
-            if (!image) {
-                continue;
-            }
-            const Sprite* s = o.colours ? sprites.tinted(*image, *o.colours) : sprites.get(*image);
-            if (s) {
-                // A light source that's on is drawn full bright, not lit (a white light).
-                const bool selfLit = (o.art->classes & nox::things::ObjectClass::Light) && o.enabled;
-                drawSprite(renderer, sprites, camera, *s, o.x - o.art->halfWidth, o.y - o.art->halfHeight - o.art->z,
-                           selfLit ? Rgb{255, 255, 255} : lightAt(o.x, o.y), -1e9f, 1e9f,
-                           item.alpha >= 0 ? static_cast<std::uint8_t>(item.alpha) : std::uint8_t{255},
-                           (o.art->classes & nox::things::ObjectClass::Light) != 0, // light sources bloom
-                           1e9f, o.look, o.look ? sprites.indexOf(*image) : -1);
-                if (o.art->fades) {
-                    noteImage(o.drawn, *s, 0);
-                }
-            }
-            if (questLocks_ && o.doorAngle && o.lockMark) {
-                // DoorDraw in a quest, its mark still on (MSG_GAUNTLET 0x0F clears it):
-                // the lock over it, lit as the door, at its place less (0x40, 0x4F) and by its
-                // angle: 0 (-0xF, -0x14) a SW image, 8 (+0xF, -0x14) SE, 0x10 (+8, +2) SW, any
-                // other (-8, +2) SE; silver for lock 1, else gold.
-                const std::uint8_t angle = *o.doorAngle;
-                const bool sw = angle == 0 || angle == 0x10;
-                const auto dx = static_cast<float>(angle == 0 ? -0xF : angle == 8 ? 0xF : angle == 0x10 ? 8 : -8);
-                const auto dy = static_cast<float>(angle == 0 || angle == 8 ? -0x14 : 2);
-                if (const nox::things::ImageRef* lockImage = lockImages_[(o.lock == 1 ? 0 : 2) + (sw ? 0 : 1)]) {
-                    if (const Sprite* lock = sprites.get(*lockImage)) {
-                        drawSprite(renderer, sprites, camera, *lock, o.x - 0x40 + dx, o.y - 0x4F + dy, lightAt(o.x, o.y));
-                    }
-                }
-            }
+            drawSceneThing(renderer, camera, sprites, item, lit, false);
         }
+    };
+    const auto group = scene::groups(std::span<const Item>(items), [](const Item& i) { return i.sortY; });
+    for (std::size_t i = decalsInFloor ? group.decalsEnd : group.hangingsEnd; i < group.floorEnd; ++i) {
+        drawItem(items[i]);
+    }
+    for (const nox::map::Wall* w : backWalls) {
+        drawWall(*w);
+    }
+    for (std::size_t i = 0; i < group.hangingsEnd; ++i) {
+        drawItem(items[i]);
+    }
+    for (std::size_t i = group.floorEnd; i < items.size(); ++i) {
+        drawItem(items[i]);
     }
     for (const nox::map::Wall* w : frontWalls) {
         drawWall(*w);
@@ -1566,6 +1707,157 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
     if (batchImages_) {
         preparedMade_ = sprites.made();
         preparedView_ = view;
+    }
+}
+
+void MapView::prepareSceneObject(const Object& o, SpriteCache& sprites) const
+{
+    if (o.plate) {
+        return;
+    }
+    if (!o.layers.empty()) {
+        for (const auto& [ref, colours] : o.layers) {
+            const std::int32_t image = pictureOf(o, ref, sprites);
+            colours ? sprites.tinted(image, *colours) : sprites.get(image);
+        }
+        return;
+    }
+    if (const auto ref = mapObjectImage(*o.art, o.extent, o.doorAngle, o.frame, o.enabled, o.xStatus, o.xStatusSince, time_)) {
+        const std::int32_t image = pictureOf(o, *ref, sprites);
+        o.colours ? sprites.tinted(image, *o.colours) : sprites.get(image);
+    }
+}
+
+void MapView::drawFloorDecals(SDL_Renderer* renderer, const Camera& camera, SpriteCache& sprites) const
+{
+    const auto group = scene::groups(std::span<const SceneItem>(sceneItems_), [](const SceneItem& i) { return i.sortY; });
+    if (batchImages_) {
+        for (std::size_t i = group.hangingsEnd; i < group.decalsEnd; ++i) {
+            if (sceneItems_[i].object) {
+                prepareSceneObject(*sceneItems_[i].object, sprites);
+            }
+        }
+    }
+    SceneLight unlit(*this, sprites, nullptr, camera.x, camera.y);
+    for (std::size_t i = group.hangingsEnd; i < group.decalsEnd; ++i) {
+        drawSceneThing(renderer, camera, sprites, sceneItems_[i], unlit, true);
+    }
+}
+
+void MapView::drawSceneThing(SDL_Renderer* renderer, const Camera& camera, SpriteCache& sprites, const SceneItem& item,
+                             SceneLight& light, bool inFloor) const
+{
+    if (item.extra) {
+        const auto& e = *item.extra;
+        if (e.draw) {
+            e.draw(renderer, camera);
+        } else {
+            // (Into the floor: the floor's light goes over it, as over the tiles.)
+            if (relief_) {
+                stand_ = e.light          ? Relief::Stand{}
+                         : e.litAs.lying ? Relief::Stand{Relief::Kind::Lies, e.litAs.x, e.litAs.y}
+                                         : Relief::standOf(e.litAs.art, e.litAs.x, e.litAs.y, e.litAs.doorAngle, false);
+            }
+            drawSprite(renderer, sprites, camera, *e.sprite, e.x, e.y,
+                       inFloor ? Rgb{255, 255, 255} : e.light ? *e.light : light.on(e.litAs, e.lightX, e.lightY),
+                       -1e9f, 1e9f,
+                       item.alpha >= 0 ? static_cast<std::uint8_t>(item.alpha) : e.alpha, e.bloom && !inFloor, e.clipBottom,
+                       e.pendingLook, e.pendingImage, e.scale, e.pivotX, e.pivotY, !e.sightArt || playsFrames(*e.sightArt));
+            if (e.notesImage && e.drawnImage) {
+                noteImage(*e.drawnImage, *e.sprite, e.sightZ);
+            }
+        }
+        return;
+    }
+    if (!item.object) {
+        return;
+    }
+    const auto& o = *item.object;
+    const bool lying = (relief_ || light.shadowed()) && lies(*o.art, 0, o.xStatus); // (dynamic shadows' alone)
+    if (relief_) {
+        stand_ = Relief::standOf(o.art, o.x, o.y, o.doorAngle.value_or(0), lying);
+    }
+    if (o.plate) {
+        drawPlate(renderer, camera, o);
+        return;
+    }
+    if (!o.layers.empty()) {
+        // The editor's NPC: its layers back to front, each from the object's origin (NPCDraw).
+        const std::uint8_t alpha = item.alpha >= 0 ? static_cast<std::uint8_t>(item.alpha) : std::uint8_t{255};
+        for (const auto& [ref, colours] : o.layers) {
+            const std::int32_t image = pictureOf(o, ref, sprites);
+            if (const Sprite* s = colours ? sprites.tinted(image, *colours) : sprites.get(image)) {
+                drawSprite(renderer, sprites, camera, *s, o.x - o.art->halfWidth, o.y - o.art->halfHeight - o.art->z,
+                           light.on({o.art, o.x, o.y}, o.x, o.y), -1e9f, 1e9f, alpha, false, 1e9f, 0, -1, 1.0f, kNoPivot, kNoPivot,
+                           playsFrames(*o.art));
+            }
+        }
+        return;
+    }
+    FrameBlend blend;
+    const auto image = mapObjectImage(*o.art, o.extent, o.doorAngle, o.frame, o.enabled, o.xStatus, o.xStatusSince, time_, &blend);
+    if (!image) {
+        return;
+    }
+    // Its enchantments colour it as the generic drawable draw does any drawable's: frozen (25) in
+    // one colour, blue and unlit; else statusLight (an invulnerable one blinks). Not a floor
+    // decal: the game blits those into the floor's tile buffer as they are, never through that draw.
+    constexpr std::uint32_t kFrozen = 1u << 25;
+    const std::uint32_t buffs = o.art->floorDecal ? 0u : o.buffs;
+    const std::int32_t index = pictureOf(o, *image, sprites);
+    const Sprite* frozen = (buffs & kFrozen) ? sprites.mono(index, {0, 0xA0, 0xFF, 255}) : nullptr;
+    const Sprite* s = frozen ? frozen : o.colours ? sprites.tinted(index, *o.colours) : sprites.get(index);
+    if (s && !frozen && !inFloor) { // (the HD pack's in-between, if any)
+        s = sprites.between(*image, blend, s, o.colours ? &*o.colours : nullptr, goesWithoutShadow(o, sprites));
+    }
+    if (s) {
+        // (How far its image reaches from its position: how far past the view to look.)
+        const float x0 = s->offsetX - o.art->halfWidth;
+        const float y0 = s->offsetY - o.art->halfHeight - o.art->z;
+        objectReach_ = std::max({objectReach_, -x0, x0 + s->width, -y0, y0 + s->height});
+        // A light source that's on is drawn full bright, not lit (a white light); one drawn into
+        // the floor is lit with it.
+        const bool selfLit = frozen || ((o.art->classes & nox::things::ObjectClass::Light) && o.enabled);
+        const auto status = frozen ? std::nullopt : statusLight(buffs, static_cast<std::uint32_t>(std::max(time_, 0.0)), soloGame_);
+        if (selfLit || status) {
+            stand_ = {};
+        }
+        drawSprite(renderer, sprites, camera, *s, o.x - o.art->halfWidth, o.y - o.art->halfHeight - o.art->z,
+                   inFloor   ? Rgb{255, 255, 255}
+                   : status  ? *status
+                   : selfLit ? Rgb{255, 255, 255}
+                             : light.on({lying ? nullptr : o.art, o.x, o.y, 0, o.doorAngle.value_or(0)}, o.x, o.y),
+                   -1e9f, 1e9f,
+                   item.alpha >= 0 ? static_cast<std::uint8_t>(item.alpha) : std::uint8_t{255},
+                   (o.art->classes & nox::things::ObjectClass::Light) != 0 && !inFloor, // light sources bloom
+                   1e9f, o.look, o.look ? sprites.indexOf(*image) : -1, 1.0f, kNoPivot, kNoPivot, playsFrames(*o.art));
+        if (o.art->fades) {
+            noteImage(o.drawn, *s, 0);
+        }
+        if (light.shadowed() && selfLit && !frozen && !status && o.look == 0 && givesMana(*o.art)) {
+            // (In time with its light, whose seed is its extent. These are always the map's own: the server only
+            // tells of their mana.)
+            const float seen = item.alpha >= 0 ? static_cast<float>(item.alpha) / 255 : 1.0f;
+            if (const Sprite* halo = seen > 0 ? sprites.manaHalo(index) : nullptr) {
+                drawManaHalo(renderer, camera, *halo, o.x - o.art->halfWidth, o.y - o.art->halfHeight - o.art->z,
+                             (0.85f + 0.15f * manaSwell(time_, o.extent)) * seen);
+            }
+        }
+    }
+    if (questLocks_ && o.doorAngle && o.lockMark) {
+        // DoorDraw in a quest, its mark still on (MSG_GAUNTLET 0x0F clears it):
+        // the lock over it, lit as the door, at its place less (0x40, 0x4F) and by its
+        // angle: 0 (-0xF, -0x14) a SW image, 8 (+0xF, -0x14) SE, 0x10 (+8, +2) SW, any
+        // other (-8, +2) SE; silver for lock 1, else gold.
+        const std::uint8_t angle = *o.doorAngle;
+        const bool sw = angle == 0 || angle == 0x10;
+        const auto dx = static_cast<float>(angle == 0 ? -0xF : angle == 8 ? 0xF : angle == 0x10 ? 8 : -8);
+        const auto dy = static_cast<float>(angle == 0 || angle == 8 ? -0x14 : 2);
+        if (const nox::things::ImageRef* lockImage = lockImages_[(o.lock == 1 ? 0 : 2) + (sw ? 0 : 1)]) {
+            if (const Sprite* lock = sprites.get(*lockImage)) {
+                drawSprite(renderer, sprites, camera, *lock, o.x - 0x40 + dx, o.y - 0x4F + dy, light.on({o.art, o.x, o.y, 0, angle}, o.x, o.y));
+            }
+        }
     }
 }
 
@@ -1631,6 +1923,10 @@ const Sprite* MapView::hdTile(const Tile& tile, SpriteCache& sprites, bool* pend
     // resolution as edgedTile does at the original's, each image from the pack where it has it
     // and the original's pixels (each repeated) where it doesn't, the edges' masks (46 x 46)
     // scaled up. Null when none of its images is upscaled (drawn as before).
+    // Made already, as nearly every tile in view is: that one, its images not asked after again.
+    if (const Sprite* made = sprites.compositeAt(wet ? tile.wetHint : tile.hdHint)) {
+        return made;
+    }
     resolveTile(tile, sprites);
     // The largest upscale among the tile's and its edges' floor images; 1 means none is upscaled.
     // Any of its images (edges' masks too) still being decoded: none meanwhile, so no composite is
@@ -1890,6 +2186,9 @@ void MapView::drawFloor(SDL_Renderer* renderer, const Camera& screen, SpriteCach
     // The world rectangle in view, on whole units, and the target at as many texels a unit as the
     // screen shows a unit with (up to the pack's floors' 4), with or without the image pack and
     // water: the floor as sharp as the screen shows it, the same on every map.
+    if (relief_) {
+        relief_->begin();
+    }
     const bool water = prepareWater(renderer, sprites);
     const float kTexelsPerUnit = std::clamp(std::ceil(screen.zoom), 1.0f, 4.0f);
     const float left = std::floor(screen.left());
@@ -1904,7 +2203,8 @@ void MapView::drawFloor(SDL_Renderer* renderer, const Camera& screen, SpriteCach
     // The world rectangle as pieces of at most kMaxFloorTarget texels a side, each drawn into the
     // target and scaled to the window in turn: one piece unless the view is that big (the map
     // editor zoomed far out), whose one target would be hundreds of megabytes, or past the GPU's limit.
-    constexpr int kMaxFloorTarget = 4096;
+    // (The relief and the bounced light take the floor whole, and a 4K window's is a little over 4096.)
+    const int kMaxFloorTarget = relief_ || bounce_ ? 8192 : 4096;
     const bool pieces = tw > kMaxFloorTarget || th > kMaxFloorTarget;
     const int pieceWidth = pieces ? static_cast<int>(kMaxFloorTarget / kTexelsPerUnit) : width;
     const int pieceHeight = pieces ? static_cast<int>(kMaxFloorTarget / kTexelsPerUnit) : height;
@@ -1944,6 +2244,13 @@ void MapView::drawFloor(SDL_Renderer* renderer, const Camera& screen, SpriteCach
             SDL_SetRenderDrawColor(renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
             SDL_RenderClear(renderer);
             drawTiles(renderer, local, sprites, hd, water, light);
+            // The floor's decals the scene's sort found, as the game blits them into its tile buffer:
+            // part of the floor, its light (either way) over them as over the tiles.
+            if (sceneSorted_) {
+                Relief* const relief = std::exchange(relief_, nullptr); // (part of the floor, which it's given whole)
+                drawFloorDecals(renderer, local, sprites);
+                relief_ = relief;
+            }
             // A per-pixel light map goes on at the screen's resolution below; otherwise its overlay goes onto the floor target.
             if (light && !perPixel) {
                 light->drawOverlay(renderer, local);
@@ -1964,8 +2271,15 @@ void MapView::drawFloor(SDL_Renderer* renderer, const Camera& screen, SpriteCach
                        (ptop + static_cast<float>(ph) - screen.top()) * screen.zoom - y0};
             }
             SDL_RenderTexture(renderer, floorTarget_, &src, &dst);
+            if (relief_ && !pieces) {
+                relief_->floor(floorTarget_, src, dst);
+            }
+            if (bounce_ && !pieces) {
+                bounce_->floor(floorTarget_, src, {left, top, static_cast<float>(width), static_cast<float>(height)});
+            }
         }
     }
+    decalsInFloor_ = sceneSorted_; // (drawScene leaves them out)
     // Both at the screen's resolution over the floor just drawn (they multiply, so in either
     // order): the sight mask's edge stays sharp at any zoom instead of the floor's texels scaled up.
     if (sight) {
@@ -2061,22 +2375,26 @@ bool MapView::prefetchOriginals(const Camera& camera, SpriteCache& sprites, std:
             }
         }
     }
-    objectGrid_.find(camera.left() - kReach - 1, camera.top() - kReach - 1, camera.right() + kReach + 1,
-                     camera.bottom() + kReach + 1, near_);
+    // (The things as far as drawScene looks for them, at least.)
+    const float objectReach = std::max(kReach, objectReach_);
+    objectGrid_.find(camera.left() - objectReach - 1, camera.top() - objectReach - 1, camera.right() + objectReach + 1,
+                     camera.bottom() + objectReach + 1, near_);
     for (const std::uint32_t objectIndex : near_) {
         const Object& o = objects_[objectIndex];
-        if (o.plate || !o.art || !inView(o.x, o.y, kReach)) {
+        if (o.plate || !o.art || !inView(o.x, o.y, objectReach)) {
             continue;
         }
         if (!o.layers.empty()) {
-            for (const auto& [image, colours] : o.layers) {
+            for (const auto& [ref, colours] : o.layers) {
+                const std::int32_t image = pictureOf(o, ref, sprites);
                 colours ? sprites.tinted(image, *colours) : sprites.get(image);
             }
-        } else if (const auto image = mapObjectImage(*o.art, o.extent, o.doorAngle, o.frame, o.enabled, o.xStatus, o.xStatusSince, time_)) {
-            if (!o.colours && sprites.cached(sprites.indexOf(*image))) {
+        } else if (const auto ref = mapObjectImage(*o.art, o.extent, o.doorAngle, o.frame, o.enabled, o.xStatus, o.xStatusSince, time_)) {
+            const std::int32_t image = pictureOf(o, *ref, sprites);
+            if (!o.colours && sprites.cached(image)) {
                 continue;
             }
-            o.colours ? sprites.tinted(*image, *o.colours) : sprites.get(*image);
+            o.colours ? sprites.tinted(image, *o.colours) : sprites.get(image);
         }
         if (late()) {
             return true;

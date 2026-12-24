@@ -533,7 +533,7 @@ bool Items::pickUpDefault(ServerObject& player, ServerObject& item, bool everyon
     }
     // Out of the world (servFinalizeDelObject: the clients that know it hear
     // it's gone), into the inventory, worn if it may be (its class told to everyone).
-    world.removed().push_back(item.extent);
+    world.removed().push_back({item.extent});
     item.flags &= ~ObjFlag::Active;
     // No longer decaying (held), its timer left at the
     // decay's end (what a save's header writes, less the frame).
@@ -1005,13 +1005,7 @@ bool Items::wear(ServerObject& holder, ServerObject& item, double amount, Server
     // ((1 - v) + 1) x it; ArmorMultiplierEffect, v x it; the shipped materials only have
     // the first).
     if (const things::ModifierDef* m = modifiers ? modifiers->modifier(item.modifiers[1]) : nullptr) {
-        // (FLD 1, FSUB its number, FADD 1, FMUL, FSTP; FLD its number, FMUL, FSTP)
-        const util::X87 v = m->defend.value;
-        if (m->defend.fn == things::EffectFn::DurabilityMultiplier) {
-            a5 = (((util::X87(1.0f) - v) + 1.0f) * a5).f();
-        } else if (m->defend.fn == things::EffectFn::ArmorMultiplier) {
-            a5 = (v * a5).f();
-        }
+        defendEffect(*m, a5); // (item_effects.hpp)
     }
     a5 = (util::X87(a5) + item.wear).f();                   // (FLD, FADD the carry, FSTP)
     const int whole = util::chop(a5);                       // (Math_FloatToInt: chopped)

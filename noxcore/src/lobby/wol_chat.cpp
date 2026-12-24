@@ -35,21 +35,7 @@ bool sameName(std::string_view a, std::string_view b)
 }
 
 /// A name folded as compareNoCase folds it: two names are sameName when these are equal.
-std::string foldedName(std::string_view name)
-{
-    std::string out(name);
-    for (char& c : out) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return out;
-}
-
-int toInt(std::string_view s)
-{
-    int v = 0;
-    std::from_chars(s.data(), s.data() + s.size(), v);
-    return v;
-}
+using util::lowered;
 
 /// The sender's nick from a prefix (":nick!user@host").
 std::string_view senderOf(std::string_view prefix)
@@ -89,7 +75,7 @@ std::optional<LobbyName> wolLobbyName(std::string_view channel)
     if (!channel.starts_with(prefix)) {
         return std::nullopt;
     }
-    const int n = std::max(0, toInt(channel.substr(prefix.size())));
+    const int n = std::max(0, util::leadingNumber(channel.substr(prefix.size())));
     // Lobby n is name (n % 53) + 1; past the 53rd, a round number (n / 53 + 1) follows the name.
     return LobbyName{n % kLobbyNames + 1, n / kLobbyNames + 1};
 }
@@ -225,11 +211,11 @@ WolChatSession::User* WolChatSession::findUser(std::string_view name)
     if (usersMoved_) {
         userAt_.clear();
         for (std::size_t i = 0; i < users_.size(); ++i) {
-            userAt_.try_emplace(foldedName(users_[i].name), i);
+            userAt_.try_emplace(lowered(users_[i].name), i);
         }
         usersMoved_ = false;
     }
-    const auto it = userAt_.find(foldedName(name));
+    const auto it = userAt_.find(lowered(name));
     return it == userAt_.end() ? nullptr : &users_[it->second];
 }
 
@@ -277,6 +263,43 @@ bool WolChatSession::requestChannelLeave()
     usersMoved_ = true;
     naming_.clear();
     return true;
+}
+
+bool WolChatSession::requestGameJoin(const std::string& channel)
+{
+    const std::string_view name = dropHash(channel);
+    if (state_ != State::Ready || joining_ || name.empty() || sameName(name, channel_)) {
+        return false;
+    }
+    requestChannelLeave();
+    outgoing_.push_back("JOINGAME #" + std::string(name) + " 1 ");
+    joining_ = true;
+    return true;
+}
+
+bool WolChatSession::requestGameCreate(std::uint32_t place)
+{
+    if (state_ != State::Ready || joining_) {
+        return false;
+    }
+    requestChannelLeave();
+    outgoing_.push_back(detail::createGameLine("#" + nick_ + "'s_game", place));
+    joining_ = true;
+    return true;
+}
+
+bool WolChatSession::requestGameTopic(const std::string& topic)
+{
+    if (state_ != State::Ready || !inGameChannel()) {
+        return false;
+    }
+    outgoing_.push_back("TOPIC #" + channel_ + " :" + topic);
+    return true;
+}
+
+bool WolChatSession::inGameChannel() const
+{
+    return !hostOfChannel("#" + channel_).empty();
 }
 
 bool WolChatSession::requestUserList()
@@ -371,6 +394,10 @@ void WolChatSession::line(std::string_view text)
             }
             return;
         }
+        if (command == "379") {
+            versionChecked_ = true;
+            return;
+        }
         if (command == "376") {
             state_ = State::Ready;
             events_.push_back({Event::Kind::Motd, {}, {}, {}, std::exchange(motd_, {})});
@@ -385,6 +412,10 @@ void WolChatSession::line(std::string_view text)
     }
     // 321 starts a channel list: nothing to do until its lines.
     if (command == "321") {
+        return;
+    }
+    if (command == "379") {
+        versionChecked_ = true;
         return;
     }
     if (command == "403" || command == "471" || command == "473" || command == "474" || command == "475") {
@@ -405,10 +436,10 @@ void WolChatSession::line(std::string_view text)
         }
         Channel c;
         c.name = std::string(name.substr(1));
-        c.users = toInt(word(rest));
-        c.official = static_cast<std::uint32_t>(toInt(word(rest)));
+        c.users = util::leadingNumber(word(rest));
+        c.official = static_cast<std::uint32_t>(util::leadingNumber(word(rest)));
         const std::string_view flags = word(rest);
-        c.flags = static_cast<std::uint32_t>(toInt(flags.substr(0, flags.find(':'))));
+        c.flags = static_cast<std::uint32_t>(util::leadingNumber(flags.substr(0, flags.find(':'))));
         c.topic = std::string(trailing(rest));
         if (*listType_ == kWolAllChannels || *listType_ == 0) {
             listChannels_.push_back(std::move(c));
@@ -430,8 +461,8 @@ void WolChatSession::line(std::string_view text)
         events_.push_back(std::move(e));
         return;
     }
-    if (command == "JOIN") {
-        // ":nick!u@h JOIN :0,0 #Lob_37_0"
+    if (command == "JOIN" || command == "JOINGAME") {
+        // ":nick!u@h JOIN :0,0 #Lob_37_0", ":nick!u@h JOINGAME 1 32 37 1 0 <ip> 1 :#host's_game"
         const auto space = rest.rfind(' ');
         std::string_view name = rest.substr(space == std::string_view::npos ? 0 : space + 1);
         if (!name.empty() && name.front() == ':') {

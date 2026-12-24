@@ -43,6 +43,7 @@
 // Its own made-up clicks on windows (the D-pad's cursor) aren't moved off them.
 #pragma once
 
+#include "baked_shadow.hpp"
 #include "camera.hpp"
 #include "lighting.hpp"
 #include "map_view.hpp"
@@ -55,6 +56,7 @@
 #include "noxcore/client/headless_client.hpp"
 #include "noxcore/things/modifier.hpp"
 
+#include <utility>
 #include <array>
 #include <SDL3/SDL.h>
 
@@ -86,7 +88,11 @@ public:
     View3D(const View3D&) = delete;
     View3D& operator=(const View3D&) = delete;
 
-    void setEnabled(bool on) { enabled_ = on; }
+    void setEnabled(bool on)
+    {
+        letGo_ = letGo_ || (enabled_ && !on);
+        enabled_ = on;
+    }
     bool enabled() const { return enabled_; }
     /// How far upright pictures lean back (degrees, 0-60): the art is drawn from above, so a
     /// sprite's rows go back by their height above its bottom times tan(tilt), its tops (a
@@ -118,6 +124,16 @@ public:
     {
         inWorld_ = inWorld;
         windowWantsMouse_ = windowWantsMouse;
+        if (std::exchange(letGo_, false) && !enabled_) {
+            releaseGpu(); // (switched off: near 100 MB of targets, made again if it comes back)
+        }
+    }
+    /// The wall and floor tables are others now (a game with a mod's own): what was measured of them forgotten.
+    void tablesChanged()
+    {
+        wallHeights_.clear();
+        wallModelOf_.clear();
+        facadeFloors_.clear();
     }
     /// The 3D view draws the world.
     bool active() const { return enabled_ && inWorld_; }
@@ -362,14 +378,8 @@ private:
     void pickBounds(float fx, float fy, float across, float half, float z0, float z1);
     /// The same for what lies in the floor: the ground rectangle (x0, y0)-(x1, y1) it's drawn over.
     void pickFlat(float fx, float fy, float x0, float y0, float x1, float y1);
-    /// What's an art's baked ground shadow (the flat dark grey patches the art paints on the
-    /// ground beside a thing): `mask` (one byte a pixel of its original, 1 shadow), and `body`
-    /// the bounds of its solid pixels but those. Worked out once an image, from its original.
-    struct ShadowInfo {
-        std::vector<std::uint8_t> mask;
-        int width = 0, height = 0;
-        SDL_Rect body{0, 0, 0, 0};
-        bool any = false;
+    /// An image's painted ground shadow (baked_shadow.hpp), worked out once, from its original.
+    struct ShadowInfo : BakedShadow {
         /// As a round thing's picture (columnFit), measured on first asking: its side's height
         /// in rows (0: not a column), the row of its base's middle, and its half width and
         /// middle column at each of kColumnRings + 1 heights up the side, bottom first.
@@ -562,6 +572,7 @@ private:
 
     std::unique_ptr<DepthPass> depth_; ///< the depth-buffered drawing, when the renderer's GPU allows it
     bool depthTried_ = false;
+    bool letGo_ = false; ///< switched off since the last frame
     bool depthFallbackLogged_ = false; ///< (a failed depth pass said once, not every frame)
     std::vector<DepthPass::Vertex> gpuVerts_;
     // The sky (updateSky): the map it was worked out for, each 46-unit cell's floor (+ outdoor,

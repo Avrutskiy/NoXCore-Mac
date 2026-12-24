@@ -43,6 +43,7 @@ void remakeFromTables(App& app)
         app.minimap->tablesChanged();
     }
     app.spellLimits.tablesChanged();
+    app.view3d.tablesChanged();
     if (app.chant) {
         app.chant = std::make_unique<SpellChant>(app.things);
     }
@@ -51,7 +52,7 @@ void remakeFromTables(App& app)
         // 19: a mod's own sound, mod:<name>, too).
         app.loopSounds.assign(app.things.things.size() + 1, 0);
         for (std::size_t i = 0; i < app.things.things.size(); ++i) {
-            if (const auto loop = app.things.things[i].attribute("AUDIOLOOP")) {
+            if (const auto loop = app.things.things[i].lastAttribute("AUDIOLOOP")) {
                 app.loopSounds[i + 1] = nox::things::isModSoundName(*loop) ? (app.modSounds ? app.modSounds->number(*loop).value_or(0) : 0u)
                                                                            : nox::audio::soundId(*loop).value_or(0);
             }
@@ -62,6 +63,9 @@ void remakeFromTables(App& app)
     }
     if (!app.localBots.squad) {
         app.localBots.kinds.reset(); // (the bots' item kinds by type id: made again from these when bots are next asked for)
+    }
+    if (app.editor) {
+        app.editor->gameDataChanged();
     }
 }
 
@@ -79,6 +83,9 @@ void restoreInstall(App& app, bool bases)
     }
     if (!app.installTables) {
         return;
+    }
+    if (app.editor) {
+        app.editor->gameDataChanging(); // (its workers read the tables)
     }
     app.things = std::move(app.installTables->things);
     app.modifiers = std::move(app.installTables->modifiers);
@@ -122,6 +129,9 @@ std::string useGameData(App& app, std::uint32_t hash, const std::vector<nox::thi
     }
     LocalHost::finishRetired(0); // (a host that left its game may read the app's tables still)
     restoreInstall(app, false); // (the added types: this set's, below; a game we host has them already)
+    if (app.editor) {
+        app.editor->gameDataChanging();
+    }
     auto install = std::make_unique<App::InstallTables>();
     install->things = std::move(app.things);
     install->modifiers = std::move(app.modifiers);

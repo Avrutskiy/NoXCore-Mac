@@ -65,6 +65,46 @@ bool colourPick(const char* id, std::array<std::uint8_t, 3> current, std::array<
     return picked.has_value();
 }
 
+/// A dial (the sentry's beam, a door's leaf): a needle dragged round, the mouse's angle snapped to
+/// `step` radians (with Ctrl to `ctrlStep`; 0: free). `angle` (radians, 0 east, a quarter turn
+/// south: the world's y grows down) is the needle shown (none when `needle` is false); while it's
+/// dragged, the dragged angle. True when let go, the angle to set in `angle`. `ticks` marks round
+/// the rim.
+bool dial(float r, float& angle, bool needle, float step, float ctrlStep, int ticks)
+{
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##dial", ImVec2(r * 2 + 4, r * 2 + 4));
+    const ImVec2 c(at.x + r + 2, at.y + r + 2);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddCircleFilled(c, r, col(30, 30, 36));
+    dl->AddCircle(c, r, col(140, 140, 150), 0, 1.5f);
+    for (int k = 0; k < ticks; ++k) {
+        const float a = static_cast<float>(k) * 2 * kPi / static_cast<float>(ticks);
+        dl->AddLine(ImVec2(c.x + std::cos(a) * (r - 4), c.y + std::sin(a) * (r - 4)), ImVec2(c.x + std::cos(a) * r, c.y + std::sin(a) * r), col(140, 140, 150));
+    }
+    static float dragging = 0; // (one dial is dragged at a time)
+    if (ImGui::IsItemActive()) {
+        const ImVec2 m = ImGui::GetIO().MousePos;
+        float a = std::atan2(m.y - c.y, m.x - c.x);
+        const float snap = ImGui::GetIO().KeyCtrl ? ctrlStep : step;
+        if (snap > 0) a = std::round(a / snap) * snap;
+        dragging = a < 0 ? a + 2 * kPi : a;
+        angle = dragging;
+        needle = true;
+    }
+    if (needle) dl->AddLine(c, ImVec2(c.x + std::cos(angle) * (r - 2), c.y + std::sin(angle) * (r - 2)), col(255, 210, 90), 2.5f);
+    if (ImGui::IsItemDeactivated()) {
+        angle = dragging;
+        return true;
+    }
+    return false;
+}
+
+/// A door's leaf from its hinge: direction 0 points up and left (north-west on the map), each of
+/// the 32 an eighth of a quarter turn clockwise (the game's leaf table).
+constexpr float kDoorZero = kPi * 5 / 4;
+constexpr float kDoorStep = kPi / 16;
+
 /// A checkbox showing a multi-selection's mixed value as such; a click on a mixed one sets it.
 std::optional<bool> mixedCheck(const char* id, bool on, bool isMixed)
 {
@@ -396,7 +436,8 @@ const std::string& PropertyPanel::displayLower(const std::string& type) const
     return it == displayLower_.end() ? kNone : it->second;
 }
 
-bool PropertyPanel::nameCombo(const char* id, std::string& value, const std::vector<std::string>& names, bool allowNone, bool thumbs)
+bool PropertyPanel::nameCombo(const char* id, std::string& value, const std::vector<std::string>& names, bool allowNone, bool thumbs,
+                              const std::vector<bool>* greyed)
 {
     bool changed = false;
     const std::string preview = value.empty() ? NOX_TR("editor.props.none", "(none)") : value;
@@ -446,10 +487,13 @@ bool PropertyPanel::nameCombo(const char* id, std::string& value, const std::vec
                 const int i = shown[static_cast<std::size_t>(row)];
                 const std::string& n = names[static_cast<std::size_t>(i)];
                 if (!thumbs) {
+                    const bool grey = greyed && (*greyed)[static_cast<std::size_t>(i)];
+                    if (grey) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
                     if (editor::verbatimSelectable(i, n, n == value)) { // (a map's name can hold '#')
                         value = n;
                         changed = true;
                     }
+                    if (grey) ImGui::PopStyleColor();
                     continue;
                 }
                 // The inventory rows' mini icon, the name, the game's name greyed after it.
@@ -474,6 +518,29 @@ bool PropertyPanel::nameCombo(const char* id, std::string& value, const std::vec
         ImGui::EndCombo();
     }
     return changed;
+}
+
+bool PropertyPanel::modifierCombo(const char* id, std::string& value, const std::string& itemType, int slot)
+{
+    if (!showAllModifiers_) return nameCombo(id, value, me::namesFor(K::Modifier, ctx_, itemType, slot));
+    const auto choices = me::modifierChoices(ctx_, itemType, slot);
+    std::vector<std::string> names;
+    std::vector<bool> greyed;
+    names.reserve(choices.size());
+    greyed.reserve(choices.size());
+    for (const auto& c : choices) {
+        names.push_back(c.name);
+        greyed.push_back(!c.takesHold);
+    }
+    return nameCombo(id, value, names, true, false, &greyed);
+}
+
+void PropertyPanel::showAllModifiersBox()
+{
+    ImGui::Checkbox(NOX_TRI("editor.props.mods_show_all", "Show all modifiers"), &showAllModifiers_);
+    help(NOX_TRC("editor.props.mods_show_all_help",
+                 "Each slot's list holds every modifier. Greyed: no effect on this item in this slot (it can still be picked; the game loads "
+                 "it and it does nothing there). Unticked, the lists hold only those that do something."));
 }
 
 std::optional<int> PropertyPanel::intOnRelease(const char* id, int value, float width)
@@ -590,7 +657,7 @@ void PropertyPanel::objects(const std::set<ObjId>& set)
                                                    {{"version", hexText(first.xferVersion)}})
                                      .c_str());
     }
-    const auto shared = me::sharedFields(ed_.doc_, ids, ctx_);
+    const auto shared = multi ? sharedOf(ids).fields : me::sharedFields(ed_.doc_, ids, ctx_); // (a copy: an edit in the list makes them again)
     fieldList(shared, selectionApply(ids), first.type, multi ? std::nullopt : std::optional(me::WorldPoint{first.header.x, first.header.y}), multi,
               "sel");
     if (!multi) {
@@ -601,6 +668,40 @@ void PropertyPanel::objects(const std::set<ObjId>& set)
         ImGui::Spacing();
         ImGui::TextDisabled("%s", NOX_TRC("editor.props.lists_single", "Lists (inventory, spells, shop, templates...) edit one object at a time."));
     }
+}
+
+bool PropertyPanel::oldRecord(ObjId id) const
+{
+    const auto& x = ed_.doc_.objects.at(id);
+    const auto* e = ed_.objects_->catalog().find(x.type);
+    return !std::holds_alternative<xf::Raw>(x.data) && e && (x.xferVersion < me::currentXferVersion(e->xfer) || x.header.version < 0x40);
+}
+
+const PropertyPanel::SharedKept& PropertyPanel::sharedOf(const std::vector<ObjId>& ids)
+{
+    // (Select All is thousands of objects: gathered once a change, not at every frame.)
+    const std::uint64_t revision = ed_.history_.revision();
+    const bool dragged = ed_.preview_.active(); // (a drag shown live changes the document with no change noted)
+    if (!shared_ || dragged || shared_->revision != revision || shared_->ids != ids) {
+        SharedKept k;
+        k.ids = ids;
+        k.revision = dragged ? ~std::uint64_t{0} : revision;
+        k.fields = me::sharedFields(ed_.doc_, ids, ctx_);
+        for (const ObjId id : ids) {
+            ++k.types[ed_.doc_.objects.at(id).type];
+            k.old = k.old || oldRecord(id);
+        }
+        shared_ = std::move(k);
+    }
+    return *shared_;
+}
+
+void PropertyPanel::forgetGameData()
+{
+    typesByClass_.clear();
+    carried_.reset();
+    displayLower_.clear();
+    shared_.reset();
 }
 
 void PropertyPanel::header(const std::vector<ObjId>& ids)
@@ -621,16 +722,20 @@ void PropertyPanel::header(const std::vector<ObjId>& ids)
                                       .c_str());
         ImGui::EndGroup();
     } else {
-        std::map<std::string, int> types;
-        for (const ObjId id : ids) ++types[ed_.doc_.objects.at(id).type];
+        const auto types = sharedOf(ids).types; // (a copy: a button below may change the selection)
         std::string s;
         for (const auto& [t, n] : types) s += (s.empty() ? "" : ", ") + std::to_string(n) + " " + t;
         ImGui::TextUnformatted(nox::l10n::format(NOX_TR("editor.props.n_objects", "{n} objects"), {{"n", ids.size()}}).c_str());
         ImGui::TextWrapped("%s", s.c_str());
         if (types.size() > 1) {
-            // Keep one type of them (their own fields show when they're all one kind).
+            // Keep one type of them (their own fields show when they're all one kind). As many rows
+            // as the panel's width needs.
+            bool firstButton = true;
             for (const auto& [t, n] : types) {
-                if (ImGui::SmallButton(nox::l10n::format(NOX_TR("editor.props.only_type", "Only {type}"), {{"type", t}}).c_str())) {
+                const std::string b = nox::l10n::format(NOX_TR("editor.props.only_type", "Only {type}"), {{"type", t}});
+                if (!firstButton) editor::flow(b.c_str());
+                firstButton = false;
+                if (ImGui::SmallButton(b.c_str())) {
                     me::Selection only;
                     for (const ObjId id : ids) {
                         if (ed_.doc_.objects.at(id).type == t) only.objects.insert(id);
@@ -638,20 +743,12 @@ void PropertyPanel::header(const std::vector<ObjId>& ids)
                     ed_.setSelection(std::move(only));
                     return;
                 }
-                ImGui::SameLine();
             }
-            ImGui::NewLine();
         }
         ImGui::TextDisabled("%s", NOX_TRC("editor.props.shared_fields", "Fields they share; a mixed value shows \"-\". An edit applies to all as one op."));
     }
     // Records older than the current versions: the fields the newer ones add aren't stored.
-    bool old = false;
-    for (const ObjId id : ids) {
-        const auto& x = ed_.doc_.objects.at(id);
-        const auto* e = ed_.objects_->catalog().find(x.type);
-        if (!std::holds_alternative<xf::Raw>(x.data) && e && (x.xferVersion < me::currentXferVersion(e->xfer) || x.header.version < 0x40)) old = true;
-    }
-    if (old) {
+    if (ids.size() > 1 ? sharedOf(ids).old : oldRecord(ids.front())) {
         if (ImGui::SmallButton(NOX_TRI("editor.props.upgrade", "Bring up to date"))) {
             std::vector<std::pair<ObjId, me::DocObject>> up;
             for (const ObjId id : ids) {
@@ -696,6 +793,15 @@ void PropertyPanel::fieldList(const std::vector<me::SharedField>& fields, const 
             ImGui::TableSetupColumn("label", ImGuiTableColumnFlags_WidthFixed, 118 * ed_.imgui_->scale());
             ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch);
             for (const auto* f : list) {
+                if (f->desc.kind == K::Modifier && f->desc.modifierSlot == 0 && ctx_.modifiers) {
+                    // (Above an item's modifier slots: their lists' "show all".)
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TableNextColumn();
+                    ImGui::PushID("modsAll");
+                    showAllModifiersBox();
+                    ImGui::PopID();
+                }
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 ImGui::AlignTextToFramePadding();
@@ -789,6 +895,7 @@ void PropertyPanel::fieldWidget(const me::SharedField& sf, const Apply& apply, c
     const me::FieldValue& v = sf.value;
     const bool mixed = sf.mixed;
     const auto commit = [&](me::FieldValue nv) { apply(f, nv, ~0ull); };
+    if (!openCombo_.empty() && openCombo_ == f.id) openCombo_ = "##v"; // (props-combo:FIELD: the field's own picker)
 
     switch (f.kind) {
     case K::Int: {
@@ -861,19 +968,32 @@ void PropertyPanel::fieldWidget(const me::SharedField& sf, const Apply& apply, c
     case K::Ability:
     case K::Creature:
     case K::Action:
-    case K::Voice:
-    case K::Modifier: {
+    case K::Voice: {
         const auto names = me::namesFor(f.kind, ctx_, itemType, f.modifierSlot);
         std::string s2 = mixed ? std::string() : v.s;
+        // (No list: typed.)
         if (names.empty()) {
             if (const auto t = textInput("##v", sf, s2, 255, false)) commit(withText(v, *t));
         } else if (nameCombo("##v", s2, names, f.kind != K::Action)) {
             commit(withText(v, s2));
         }
         // (SPELL_INVALID is spell 0's name, what the game's save writes for none: not a stray name.)
-        if (!mixed && !v.s.empty() && std::ranges::find(names, v.s) == names.end() && !names.empty() && !(f.kind == K::Spell && v.s == "SPELL_INVALID")) {
+        if (!mixed && !v.s.empty() && std::ranges::find(names, v.s) == names.end() && !names.empty() &&
+            !(f.kind == K::Spell && v.s == "SPELL_INVALID")) {
             ImGui::TextColored(editor::themeColours().unknown, "%s",
                                nox::l10n::format(NOX_TR("editor.props.unknown_name", "\"{name}\" isn't a known name: the game ignores it"), {{"name", v.s}}).c_str());
+        }
+        break;
+    }
+    case K::Modifier: {
+        // The modifiers that take hold on this item in this slot (all of them, the rest greyed, with
+        // "show all"); a slot where none does, a list of none. Never a warning: the game loads any
+        // name in any slot, an unknown one as none (issue #69, the owner's call).
+        std::string s2 = mixed ? std::string() : v.s;
+        if (!ctx_.modifiers) {
+            if (const auto t = textInput("##v", sf, s2, 255, false)) commit(withText(v, *t));
+        } else if (modifierCombo("##v", s2, itemType, f.modifierSlot)) {
+            commit(withText(v, s2));
         }
         break;
     }
@@ -905,6 +1025,7 @@ void PropertyPanel::fieldWidget(const me::SharedField& sf, const Apply& apply, c
     case K::Point: pointField(sf, apply, origin); break;
     case K::Angle: angleField(sf, apply); break;
     case K::Direction: directionField(sf, apply); break;
+    case K::DoorDirection: doorDirectionField(sf, apply); break;
     }
 }
 
@@ -1065,33 +1186,12 @@ void PropertyPanel::angleField(const me::SharedField& sf, const Apply& apply)
     const me::FieldDesc& f = sf.desc;
     const me::FieldValue& v = sf.value;
     const float s = ed_.imgui_->scale();
-    // A dial: drag the needle (5-degree steps with Shift off... Ctrl for free), or type degrees.
-    const float r = 26 * s;
-    const ImVec2 at = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton("##dial", ImVec2(r * 2 + 4, r * 2 + 4));
-    const ImVec2 c(at.x + r + 2, at.y + r + 2);
-    ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddCircleFilled(c, r, col(30, 30, 36));
-    dl->AddCircle(c, r, col(140, 140, 150), 0, 1.5f);
-    for (int k = 0; k < 8; ++k) {
-        const float a = static_cast<float>(k) * kPi / 4;
-        dl->AddLine(ImVec2(c.x + std::cos(a) * (r - 4), c.y + std::sin(a) * (r - 4)), ImVec2(c.x + std::cos(a) * r, c.y + std::sin(a) * r), col(140, 140, 150));
-    }
-    float angle = static_cast<float>(v.f);
-    static float dragging = 0;
-    if (ImGui::IsItemActive()) {
-        const ImVec2 m = ImGui::GetIO().MousePos;
-        float a = std::atan2(m.y - c.y, m.x - c.x);
-        if (!ImGui::GetIO().KeyCtrl) a = std::round(a / (kPi / 36)) * (kPi / 36);
-        dragging = a < 0 ? a + 2 * kPi : a;
-        angle = dragging;
-    }
-    if (ImGui::IsItemDeactivated()) {
+    // A dial: drag the needle (5-degree steps; Ctrl free), or type degrees.
+    if (float angle = static_cast<float>(v.f); dial(26 * s, angle, !sf.mixed, kPi / 36, 0, 8)) {
         me::FieldValue nv = v;
-        nv.f = dragging;
+        nv.f = angle;
         apply(f, nv, ~0ull);
     }
-    if (!sf.mixed) dl->AddLine(c, ImVec2(c.x + std::cos(angle) * (r - 2), c.y + std::sin(angle) * (r - 2)), col(255, 210, 90), 2.5f);
     help(NOX_TRC("editor.props.dial_help", "Drag the needle (5-degree steps; Ctrl: free). 0 points east, a quarter turn south (the world's y grows down)."));
     ImGui::SameLine();
     ImGui::BeginGroup();
@@ -1133,6 +1233,48 @@ void PropertyPanel::directionField(const me::SharedField& sf, const Apply& apply
             if (on) ImGui::PopStyleColor();
         }
     }
+}
+
+void PropertyPanel::doorDirectionField(const me::SharedField& sf, const Apply& apply)
+{
+    // A dial with the leaf as its needle (the sentry's: 8 directions, Ctrl any of the 32), then
+    // the quarter turns as buttons (the ways a door shuts a doorway, as the creatures' 8 steps
+    // are) and any of the 32 on a slider; the dial and the slider set when let go (one undo step).
+    const me::FieldDesc& f = sf.desc;
+    if (float angle = kDoorZero + static_cast<float>(sf.value.i) * kDoorStep; dial(22 * ed_.imgui_->scale(), angle, !sf.mixed, kDoorStep * 4, kDoorStep, 8)) {
+        const int d = static_cast<int>(std::lround((angle - kDoorZero) / kDoorStep)) & 31;
+        apply(f, withInt(sf.value, d), ~0ull);
+    }
+    help(NOX_TRC("editor.props.door_dial_help", "Drag the leaf round: it snaps to the 8 directions (every 4); Ctrl: any of the 32."));
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    // (The buttons share what's left of the row beside the dial.)
+    const float gap = 2;
+    const float b = f.names.empty() ? 0
+                                    : std::min(32 * ed_.imgui_->scale(), (ImGui::GetContentRegionAvail().x - gap * static_cast<float>(f.names.size() - 1)) /
+                                                                             static_cast<float>(f.names.size()));
+    for (std::size_t k = 0; k < f.names.size(); ++k) {
+        const me::NamedValue& n = f.names[k];
+        if (k != 0) ImGui::SameLine(0, gap);
+        const bool on = !sf.mixed && sf.value.i == n.value;
+        if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_HeaderActive));
+        ImGui::PushID(static_cast<int>(k));
+        if (ImGui::Button(std::to_string(n.value).c_str(), ImVec2(b, 0))) apply(f, withInt(sf.value, n.value), ~0ull);
+        help(me::shownText(n.name));
+        ImGui::PopID();
+        if (on) ImGui::PopStyleColor();
+    }
+    const ImGuiID key = ImGui::GetID("##turn");
+    double& held = numberEdits_[key];
+    if (ImGui::GetActiveID() != key) held = sf.mixed ? f.min : static_cast<double>(sf.value.i);
+    int turn = static_cast<int>(held);
+    ImGui::SetNextItemWidth(-FLT_MIN);
+    focusIfAsked(f.id);
+    ImGui::SliderInt("##turn", &turn, static_cast<int>(f.min), static_cast<int>(f.max), sf.mixed ? "-" : "%d", ImGuiSliderFlags_AlwaysClamp);
+    held = turn;
+    help(NOX_TRC("editor.props.door_turn_help", "Any of the 32 directions (Ctrl+click to type one)."));
+    if (ImGui::IsItemDeactivatedAfterEdit()) apply(f, withInt(sf.value, turn), ~0ull);
+    ImGui::EndGroup();
 }
 
 // --- Lists ---------------------------------------------------------------------------------------------------
@@ -1320,6 +1462,12 @@ void PropertyPanel::shop(ObjId id)
     };
     const auto& pickups = carriedTypes();
     const float s = ed_.imgui_->scale();
+    const auto modifiersOf = [&](const std::string& type) {
+        const auto* def = ed_.things_.findThing(type);
+        const auto xfer = def ? def->lastAttribute("XFER").value_or("") : std::string_view();
+        return xfer == "WeaponXfer" || xfer == "ArmorXfer" || xfer == "AmmoXfer";
+    };
+    if (ctx_.modifiers && std::ranges::any_of(items, [&](const xf::Shop::Item& it) { return modifiersOf(it.type); })) showAllModifiersBox();
     for (std::size_t i = 0; i < items.size(); ++i) {
         const auto it = items[i];
         ImGui::PushID(static_cast<int>(i));
@@ -1358,13 +1506,13 @@ void PropertyPanel::shop(ObjId id)
             if (nameCombo("##param", p, me::namesFor(pk, ctx_))) mutate(me::opLabel(ol::kSetShopBook), [&](auto& v) { v[i].parameter = p; });
             ImGui::Unindent();
         }
-        if (xfer == "WeaponXfer" || xfer == "ArmorXfer" || xfer == "AmmoXfer") {
+        if (modifiersOf(it.type)) {
             ImGui::Indent();
             for (int k = 0; k < 4; ++k) {
                 ImGui::PushID(k);
                 ImGui::SetNextItemWidth(150 * s);
                 std::string mod = it.modifiers[static_cast<std::size_t>(k)];
-                if (nameCombo("##mod", mod, me::namesFor(K::Modifier, ctx_, it.type, k)))
+                if (modifierCombo("##mod", mod, it.type, k))
                     mutate(me::opLabel(ol::kSetShopModifier),
                            [&](auto& v) { v[i].modifiers[static_cast<std::size_t>(k)] = mod; });
                 help(k == 0   ? NOX_TRC("editor.props.shop.slot_effectiveness", "Effectiveness")
@@ -1852,19 +2000,26 @@ void PropertyPanel::drawOverlay(ImDrawList* dl, const ImVec2& origin)
     };
     const auto& sel = ed_.selection_.objects;
     if (ed_.settings_.layers.links && ed_.settings_.layers.objects) {
-        std::map<std::uint32_t, std::pair<ObjId, const me::DocObject*>> extents;
-        for (const auto& [id, o] : doc.objects) {
-            if (o.parent == 0) extents.try_emplace(o.header.extent, id, &o);
+        if (worldByExtentRevision_ != ed_.history_.revision()) {
+            worldByExtentRevision_ = ed_.history_.revision();
+            worldByExtent_.clear();
+            for (const auto& [id, o] : doc.objects) {
+                if (o.parent == 0) worldByExtent_.try_emplace(o.header.extent, id);
+            }
         }
         // A link is drawn hot when either end is selected (the selected object's incoming links too).
         bool srcHot = false;
         const me::DocObject* linked = nullptr;
         const auto target = [&](std::uint32_t e) -> const me::DocObject* {
-            const auto it = e ? extents.find(e) : extents.end();
-            linked = it == extents.end() ? nullptr : it->second.second;
+            const auto it = e ? worldByExtent_.find(e) : worldByExtent_.end();
+            const auto o = it == worldByExtent_.end() ? doc.objects.end() : doc.objects.find(it->second);
+            linked = o == doc.objects.end() ? nullptr : &o->second;
             return linked;
         };
-        const auto linkHot = [&](std::uint32_t e) { return srcHot || (e && extents.contains(e) && sel.contains(extents.at(e).first)); };
+        const auto linkHot = [&](std::uint32_t e) {
+            const auto it = worldByExtent_.find(e);
+            return srcHot || (e && it != worldByExtent_.end() && sel.contains(it->second));
+        };
         for (const auto& [id, o] : doc.objects) {
             if (o.parent != 0) continue;
             srcHot = sel.contains(id);
@@ -2132,7 +2287,7 @@ bool PropertyPanel::runStep(const std::string& step)
         } else if (f->desc.kind == K::Float || f->desc.kind == K::Angle) {
             v.f = std::atof(value.c_str());
         } else if (f->desc.kind == K::Int || f->desc.kind == K::Enum || f->desc.kind == K::Bool || f->desc.kind == K::Flags || f->desc.kind == K::Extent ||
-                   f->desc.kind == K::Waypoint || f->desc.kind == K::Direction) {
+                   f->desc.kind == K::Waypoint || f->desc.kind == K::Direction || f->desc.kind == K::DoorDirection) {
             v.i = std::strtoll(value.c_str(), nullptr, 0);
         } else {
             v.s = value;
@@ -2261,8 +2416,14 @@ bool PropertyPanel::runStep(const std::string& step)
         }
         return true;
     }
+    if (step.starts_with("props-modifiers-all:")) {
+        // (Tests) the modifier pickers' "Show all modifiers" ticked (1) or not (0).
+        showAllModifiers_ = step.substr(20) == "1";
+        return true;
+    }
     if (step.starts_with("props-combo:")) {
-        // (Tests) a name picker opened, as a click on it: "props-combo:##addshop[,filter]".
+        // (Tests) a name picker opened, as a click on it: "props-combo:##addshop[,filter]", or a
+        // field's own by its id ("props-combo:item.mod0").
         const std::string rest = step.substr(12);
         const auto comma = rest.find(',');
         openCombo_ = rest.substr(0, comma);

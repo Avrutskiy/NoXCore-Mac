@@ -972,6 +972,12 @@ server::GameHost* hostOf(lua_State* L)
     return implOf(L).host;
 }
 
+bool clientTakes(const server::GameHost& host, std::uint8_t peer, int level)
+{
+    return host.players().contains(peer) && !host.refused(peer) && (host.clientFeatures(peer) & lobby::ClientFeature::ModeUi) != 0 &&
+           host.clientLevel(peer) >= level;
+}
+
 server::World& worldOf(lua_State* L)
 {
     return script::worldOf(L);
@@ -1199,7 +1205,7 @@ int noxTake(lua_State* L)
     luaL_argcheck(L, f.things != nullptr, 2, "no things");
     server::World& world = f.world;
     server::Items items{world, *f.things, f.modifiers, f.rng, f.frame};
-    world.removed().push_back(item.extent);
+    world.removed().push_back({item.extent});
     item.flags &= ~server::ObjFlag::Active;
     item.decayAt = 0;
     items.receive(u, item);

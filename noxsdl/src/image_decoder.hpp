@@ -17,6 +17,8 @@
 // No SDL renderer or texture calls here: workers touch only their reader and CPU buffers.
 #pragma once
 
+#include "baked_shadow.hpp"
+
 #include "noxcore/video/image_pack.hpp"
 
 #include <SDL3/SDL.h>
@@ -29,6 +31,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -70,6 +73,10 @@ struct DecodeJob {
     /// Plain / Material: a kCodecBc7 image's levels handed over as BC7 blocks (the GPU atlas takes
     /// them), not decoded to RGBA. (Not in the key: SpriteCache sets it the same way every time.)
     bool blocks = false;
+    /// A picture without its painted shadow (its index: kWithoutShadow): the shadow to take out of the
+    /// original's pixels. (Not in the key: it goes with the index.)
+    std::shared_ptr<const nox::video::ShadowMask> without;
+    bool withoutIsOwn = false; ///< it's of the HD picture's own pixels
 
     using Key = std::tuple<DecodeKind, std::int32_t, std::uint32_t, std::string>;
     Key key() const { return {kind, index, colour, cacheKey}; }
@@ -96,6 +103,7 @@ struct DecodeResult {
     float height = 0;
     float offsetX = 0;
     float offsetY = 0;
+    std::optional<nox::video::PackBox> original; ///< the video.bag image's box, where it isn't this one's
     std::string name;
     /// Level 0 then each half the one before, as many as the drawing wants (none under 8
     /// texels). A Material job's levels hold the image and its material bytes side by side, as

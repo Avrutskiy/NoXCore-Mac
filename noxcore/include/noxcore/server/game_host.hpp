@@ -209,6 +209,12 @@ struct HostedPlayer {
     /// Its important messages from before it was ready (netImportant sends a player
     /// none of the queue till its status 0x10), oldest first; kept through a map change.
     std::vector<Held> pending;
+    /// (noxcpp) The bytes `pending` holds (GameHost::hold counts them: kMaxHeld and kMaxHeldBytes
+    /// cap the two).
+    std::size_t pendingBytes = 0;
+    /// (noxcpp) The host's time (ms) of its first CLIENT_READY since its join: a solo game's guest's
+    /// character file (SAVE_SERVER) is taken only till kGuestCharacterMs after it.
+    std::optional<std::uint32_t> firstReadyMs;
     /// (noxcpp) A solo game's guest told its secondary weapon by a .plr read
     /// (PlayerControl::secondaryTold: the host's load, a rejoin): its client's own
     /// MSG_REPORT_SECONDARY_WEAPON sent before it took that tell is out of date (the tell wins on
@@ -455,6 +461,9 @@ public:
         bool mapCycleOn = true;
         /// noxcpp's map vote (map_vote.hpp): at a match's end, and called by a player.
         bool mapVote = true;
+        /// (noxcpp: the game manager's stock games) When not empty, the map vote offers only these
+        /// maps (any case; those of the game's mode), whatever else the maps folder holds.
+        std::vector<std::string> voteMapsOnly;
         /// noxcpp: a quest's screens shown (World::questScreens); off for a mode whose levels
         /// follow on without the rules, stage and results screens.
         bool questScreens = true;
@@ -623,6 +632,17 @@ public:
     /// (noxcpp's: questSaves off) The SAVEDATA a quitting client is sent instead of its unit's:
     /// short of the client's 700 bytes, so it writes nothing and its .plr stays.
     static constexpr std::size_t kRefusedSaveBytes = 8;
+    /// (noxcpp) The most one player's important queue holds while it isn't ready (its messages and
+    /// their bytes); past either the player is let go (nothing else could stop a client that never
+    /// readies from growing it for good). The game's own queue is one pool for every player, 3072
+    /// messages of up to 150 bytes in a network game, which lets go the player holding most when
+    /// it's full: these are far past that for one player alone, and a normal join or map change
+    /// holds a few dozen.
+    static constexpr std::size_t kMaxHeld = 20000;
+    static constexpr std::size_t kMaxHeldBytes = std::size_t{4} << 20;
+    /// (noxcpp) How long after its first CLIENT_READY a solo game's guest's own character file is
+    /// still taken (once a join): a co-op guest sends it as the host greets it, once it's in.
+    static constexpr std::uint32_t kGuestCharacterMs = 60000;
     /// How far a player may be from what it picks up (MSG_TRY_GET) or works (MSG_TRY_COLLIDE),
     /// centre to centre. The stock client offers both within 75 of where it shows its player; its
     /// view lags the server's by a round trip and more, so the server allows a margin past that for
@@ -953,7 +973,11 @@ public:
     /// The host's own client's address (noxsdl's, joined to us over the loopback): GAME.EXE's player
     /// 0x1F, not sent MSG_UPDATE_GUI_GAME_SETTINGS; while it's loading a map (the host's game flags
     /// 0x900000) the main loop doesn't tell the window's changes. None: no such client.
-    void setHostPeer(std::optional<net::Endpoint> at) { hostPeerAt_ = at; }
+    /// Its player is the exe's player 0x1F (PlayerData::hostOwn: GetHost's, solo.hpp hostPlayer).
+    void setHostPeer(std::optional<net::Endpoint> at);
+    /// (noxcpp) The host's own player's screen changed size in the game (Options): what it's sent,
+    /// and all else that goes by its view, by the new one from now on. A guest's is its join's.
+    void setHostView(int width, int height);
     /// rateUpdate: the net rate (1 at the start; nox.cfg's, the General
     /// page's connection type and slider, all yet to come), a change told to every player but the
     /// host's own (MSG_RATE_CHANGE 0xEC, SrvNet_SendRateChange(0x9F)) while the server is up (game
@@ -1000,6 +1024,7 @@ private:
     void onSysopPassword(std::uint8_t peer, const std::u16string& password);
     /// The console's commands (host_console.cpp), `issuer` the player running it (0: none).
     void runConsole(std::string_view line, std::uint32_t issuer);
+    void teamCommand(const std::vector<std::string>& words);
 #ifndef NOX_NO_TEST_COMMANDS
     void testCommand(const std::vector<std::string>& words, std::uint32_t issuer);
 #endif
@@ -1132,6 +1157,9 @@ private:
     void closeVote(std::optional<int> winner);
     /// A player's vote (a peer's), its tally to the noxsdl players.
     void castVote(std::uint8_t peer, int choice);
+    /// Who the map vote counts (its tallies' and a called vote's half): the players but those held
+    /// out of play (noxcpp: Options::stockRefusal).
+    std::size_t mapVoters();
     /// A player asks for a vote mid-game (noxsdl's Vote Map: MSG_NOXCPP_MAPVOTE kCall; a stock player's chat "?MapVote"): opened
     /// unless one is open, the match is over, it's a quest or chat game, or the last one called
     /// was less than 5 minutes ago.
@@ -1152,9 +1180,8 @@ private:
     /// The server's line in chat to everyone (MSG_TEXT_MESSAGE from no one): held for one still
     /// loading, none for one not in the game yet.
     void announce(const std::u16string& text);
-    /// The server's maps for the game's mode (mapChoices'), and the map cycle's next (peeked).
+    /// The server's maps for the game's mode (mapChoices').
     std::vector<std::string> mapsForMode();
-    std::optional<std::string> cycleNextPeek();
     /// The transport's events since the last (Server's packet hook).
     void takePackets();
     net::msg::GameSettings gameSettings(std::uint32_t frame) const;
@@ -1228,6 +1255,7 @@ private:
         std::vector<std::uint8_t> exact;
         std::vector<std::uint8_t> payload;
         std::vector<std::uint8_t> sounds; ///< (sendHeardSounds')
+        std::vector<std::uint8_t> substep; ///< (sendSubstep's message)
         std::vector<bool> written; ///< the records the stream took
         std::vector<bool> used;    ///< (the stream writer's own)
     };
@@ -1240,6 +1268,24 @@ private:
     /// not sent a player that isn't in the game (g_playersInGameMask: its INCOMING_CLIENT) as it
     /// goes.
     void sendImportant(std::uint8_t peer, std::vector<std::uint8_t> bytes, bool onlyJoined = false);
+    /// (noxcpp) A message into `p`'s important queue, counted: past kMaxHeld or kMaxHeldBytes the
+    /// player is marked to go (closeOverflowed lets it go where that's safe).
+    void hold(HostedPlayer& p, std::vector<std::uint8_t> bytes, bool onlyJoined);
+    /// (noxcpp) The players whose important queue ran over, let go (their streams closed).
+    void closeOverflowed();
+    std::vector<std::uint8_t> overflowed_;
+    /// (noxcpp) Whether `peer` is a stock player held out of play (Options::stockRefusal): it has no
+    /// say in any vote and isn't counted in one.
+    bool heldOutPeer(std::uint8_t peer);
+    /// (noxcpp) Whether `unit` is such a player's (refusedUnit, or its record's heldOut).
+    bool heldOutUnit(const ServerObject& unit) const;
+    /// The players a vote counts: in the game, not held out; `questOnly` those in the quest
+    /// (questPlayers'), else with `teamOnly` those of team `team` (not 0).
+    int voteCount(bool questOnly, bool teamOnly, std::uint8_t team);
+    /// Whether `extent` is the host's own player's unit (isHostPlayer).
+    bool hostUnit(std::uint32_t extent) const;
+    /// (noxcpp) The peers whose solo-guest character file was taken this connection (once each).
+    std::set<std::uint8_t> characterTaken_;
     /// Net_QueueImportant(Seq) to everyone (0xFF), or everyone but a player (0x80 | its index:
     /// `except`): the node waits for each player in the game as it's queued (
     /// g_playersInGameMask), so a player in but not ready gets it at its CLIENT_READY; one not in
@@ -1257,6 +1303,10 @@ private:
     void releasePending(HostedPlayer& p);
     /// GAME.EXE's player 0x1F (the host's own: setHostPeer's, or a solo game's).
     bool isHostPlayer(const HostedPlayer& p) const;
+    /// Whether the map's start (MapInitialize, MapEntry, the fade and the network game's
+    /// invulnerability: Server::setPlayersPresent) may run: the host's own player ready when it's
+    /// in the game (the exe's is in before any guest), else any player ready (a dedicated server).
+    bool mapStartMayRun() const;
     // The settings' records and the Server Settings window (settingsRecord).
     SettingsRecord settingsSlots_[2]{};    ///< (g_gameSettingsData, zeroed)
     std::optional<SettingsWindow> window_; ///< (g_guiServerOptionsWindow: open)

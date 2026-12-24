@@ -84,15 +84,7 @@ struct IdScope {
     IdScope& operator=(const IdScope&) = delete;
 };
 
-/// SameLine when a button labelled `next` still fits on the line (narrow docked panels wrap).
-void flow(const char* next)
-{
-    const ImGuiStyle& st = ImGui::GetStyle();
-    const float w = ImGui::CalcTextSize(next, nullptr, true).x + st.FramePadding.x * 2;
-    const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
-    if (ImGui::GetItemRectMax().x + st.ItemSpacing.x + w <= right) ImGui::SameLine();
-}
-
+using editor::flow;
 using editor::hexText;
 using editor::numbersAfter;
 using nox::l10n::format;
@@ -233,6 +225,12 @@ MarkerTools::MarkerTools(MapEditor& editor)
             // (no string table: the readable's preview and Game Texts are blank)
         }
     }
+}
+
+void MarkerTools::forgetGameData()
+{
+    floorColours_.clear();
+    pictures_.reset(); // (its worker, which reads the types' table, ended; the picker reads them again)
 }
 
 MarkerTools::~MarkerTools()
@@ -1345,8 +1343,8 @@ void MarkerTools::waypointProperties()
     if (!in.empty()) {
         ImGui::TextDisabled("%s", NOX_TRC("editor.waypoints.linked_from", "Linked from:"));
         for (const auto& [id, f] : in) {
-            ImGui::SameLine();
             const std::string b = std::to_string(id) + "##in" + std::to_string(id);
+            flow(b.c_str());
             if (ImGui::SmallButton(b.c_str())) {
                 if (const auto* s = me::findWaypoint(doc, id)) {
                     locate(s->x, s->y);
@@ -1941,7 +1939,7 @@ void MarkerTools::groupsPanel()
             ImGui::TableNextColumn();
             ImGui::Text("%zu", g.kind == nm::Group::Kind::Walls ? g.walls.size() : g.members.size());
             ImGui::TableNextColumn();
-            const auto problems = me::groupProblems(doc, i);
+            const auto problems = groupProblems(i);
             if (!problems.empty()) {
                 ImGui::TextColored(editor::themeColours().warning, "!");
                 if (ImGui::IsItemHovered()) {
@@ -1992,6 +1990,19 @@ void MarkerTools::groupsPanel()
     ImGui::End();
 }
 
+const std::vector<std::string>& MarkerTools::groupProblems(std::size_t index)
+{
+    // (Looked for once a change: the panel asks at every frame.)
+    const auto& groups = ed_.doc_.groups.groups;
+    if (groupProblemsRevision_ != ed_.history_.revision() || groupProblems_.size() != groups.size()) {
+        groupProblemsRevision_ = ed_.history_.revision();
+        groupProblems_.clear();
+        for (std::size_t i = 0; i < groups.size(); ++i) groupProblems_.push_back(me::groupProblems(ed_.doc_, i));
+    }
+    static const std::vector<std::string> kNone;
+    return index < groupProblems_.size() ? groupProblems_[index] : kNone;
+}
+
 void MarkerTools::groupDetails(std::size_t index)
 {
     auto& doc = ed_.doc_;
@@ -2033,7 +2044,7 @@ void MarkerTools::groupDetails(std::size_t index)
         }
         help(NOX_TR("editor.groups.fresh_id_help", "Another group has the same id: scripts reach only the last of them."));
     }
-    for (const auto& p : me::groupProblems(doc, index)) {
+    for (const auto& p : groupProblems(index)) {
         ImGui::PushTextWrapPos();
         ImGui::TextColored(editor::themeColours().warning, "! %s", p.c_str());
         ImGui::PopTextWrapPos();

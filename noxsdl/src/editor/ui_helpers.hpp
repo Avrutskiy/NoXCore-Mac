@@ -1,6 +1,6 @@
-// Small ImGui pieces the map editor's panels share: the hover help, a colour from its bytes, an SDL
-// texture as ImGui's texture id, a held number field, and the system file dialog's answer kept for
-// the next frame.
+// Small ImGui pieces the map editor's panels share: the hover help, a wrapping button row, a colour
+// from its bytes, an SDL texture as ImGui's texture id, a held number field, and the system file
+// dialog's answer kept for the next frame.
 #pragma once
 
 #include "editor/file_pick.hpp"
@@ -8,6 +8,7 @@
 
 #include <SDL3/SDL.h>
 #include <imgui.h>
+#include <imgui_internal.h> // (FocusWindow's RestoreFocusedChild: focusCurrentWindow)
 
 #include <algorithm>
 #include <cstdint>
@@ -51,6 +52,25 @@ inline void labelRow(const char* label, float fieldX, const char* helpText = nul
     ImGui::SetNextItemWidth(-FLT_MIN);
 }
 
+/// SameLine when a button labelled `next` still fits on the line, else the next item starts a new
+/// row: a row of buttons wraps in a narrow (docked) panel instead of running off its edge.
+inline void flow(const char* next)
+{
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float w = ImGui::CalcTextSize(next, nullptr, true).x + st.FramePadding.x * 2;
+    const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    if (ImGui::GetItemRectMax().x + st.ItemSpacing.x + w <= right) ImGui::SameLine();
+}
+
+/// The window just begun focused as a click on it would: the child that last had the keyboard in it
+/// (a code editor) keeps it. A panel bringing itself to the front over a few frames (a docked tab
+/// picked once its node is up) uses this, not ImGui::SetNextWindowFocus, which focuses the window
+/// itself every time and so takes the keyboard from its code editor after a go-to-line.
+inline void focusCurrentWindow()
+{
+    ImGui::FocusWindow(ImGui::GetCurrentWindow(), ImGuiFocusRequestFlags_RestoreFocusedChild);
+}
+
 inline ImU32 col(int r, int g, int b, int a = 255)
 {
     return IM_COL32(r, g, b, a);
@@ -92,6 +112,13 @@ inline void saveFileDialog(FilePick& pick, SDL_Window* window, const SDL_DialogF
                            const char* start = nullptr)
 {
     SDL_ShowSaveFileDialog(storePickedFile, pick.ask(), window, filters, filterCount, start);
+}
+
+/// The system's dialog for a folder, its answer for `pick.take()` on a later frame.
+inline void openFolderDialog(FilePick& pick, SDL_Window* window, const char* start = nullptr)
+{
+    const auto answered = [](void* userdata, const char* const* folders, int) { FilePick::answer(userdata, folders); };
+    SDL_ShowOpenFolderDialog(answered, pick.ask(), window, start, false);
 }
 
 } // namespace noxsdl::editor

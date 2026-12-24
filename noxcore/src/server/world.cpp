@@ -40,14 +40,17 @@ namespace nox::server {
 
 namespace {
 
-// A map section decoded, or none when the map file lacks it.
-template <class Section>
-std::optional<Section> optionalSection(const map::MapFile& map)
+using map::optionalSection;
+
+/// A map record's facing as an angle (xferDirectionToAngle: the table by dy x 3 + dx, each -1 to
+/// 1); none for any other pair.
+std::optional<std::uint16_t> facingAngle(std::int64_t dx, std::int64_t dy)
 {
-    if (!map.find(Section::kName)) {
+    static constexpr std::uint16_t kAngles[9] = {0xA0, 0xC0, 0xE0, 0x80, 0, 0, 0x60, 0x40, 0x20};
+    if (dx < -1 || dx > 1 || dy < -1 || dy > 1) {
         return std::nullopt;
     }
-    return map::decodeSection<Section>(map);
+    return kAngles[(dy * 3 + dx) + 4];
 }
 
 // A wall grid cell is 23 units square; the wall grid is 256 x 256 cells.
@@ -134,10 +137,8 @@ void applyInit(ServerObject& o, const things::ThingDef& t)
         // (An INIT with no numbers after its name has no space: nothing to read, rather than
         // reading from before the string.)
         const auto space = s.find(' ');
-        if (space != std::string::npos && std::sscanf(s.c_str() + space, "%d %d", &dx, &dy) == 2 &&
-            -1 <= dx && dx <= 1 && -1 <= dy && dy <= 1) {
-            static constexpr std::uint16_t kAngles[9] = {0xA0, 0xC0, 0xE0, 0x80, 0, 0, 0x60, 0x40, 0x20};
-            o.direction = kAngles[(dy * 3 + dx) + 4];
+        if (space != std::string::npos && std::sscanf(s.c_str() + space, "%d %d", &dx, &dy) == 2) {
+            o.direction = facingAngle(dx, dy).value_or(o.direction);
         }
     }
 }
@@ -249,7 +250,7 @@ NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const th
     o.kind = kindOf(o.typeName); // (before a creature's spells: they go by it)
     const things::ThingDef* t = things.findThing(type);
     if (t) {
-        o.type = static_cast<std::uint16_t>(t - things.things.data() + 1);
+        o.type = things.typeId(t);
         o.classes = things::thingClasses(*t);
         o.subclasses = things::thingSubclasses(*t);
         // The motion attributes, as the type reader leaves them (read_things_alternative; each line sets its
@@ -276,7 +277,7 @@ NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const th
         // any other name (BoulderUpdate, SignUpdate, ImpEggUpdate, DefaultUpdate,
         // AnimateUpdate...), NoUpdate and WeaponArmorUpdate leave the thing without (so off the
         // updatable list at rest, and in the motion only when something moves it).
-        if (const auto u = t->attribute("UPDATE")) {
+        if (const auto u = t->lastAttribute("UPDATE")) {
             o.updateFn = std::string(u->substr(0, u->find(' ')));
             static constexpr std::string_view kUpdates[] = {
                 "PlayerUpdate", "ProjectileUpdate", "HomingProjectileUpdate", "SpellProjectileUpdate", "AntiSpellProjectileUpdate",
@@ -314,7 +315,10 @@ NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const th
                 rest = plus == std::string_view::npos ? std::string_view{} : rest.substr(plus + 1);
             }
         }
-        o.weight = static_cast<std::uint8_t>(number(t->lastAttribute("WEIGHT"), 0));
+        // WEIGHT: 255 when not given (the type reader's default): bones and skulls, the CTF flag,
+        // SummoningWand... A chest leaves those to the spiral (chestDrop), and a carried one counts
+        // 255 in what its holder carries.
+        o.weight = static_cast<std::uint8_t>(number(t->lastAttribute("WEIGHT"), 255));
         o.carryCapacity = static_cast<std::uint16_t>(number(t->lastAttribute("CARRYCAPACITY"), 0));
         if (const auto p = t->lastAttribute("PICKUP")) {
             o.pickup = std::string(*p);
@@ -335,7 +339,7 @@ NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const th
             o.trap.emplace();
         }
         o.goldInit = init == "GoldInit";
-        if (t->attribute("CREATE").value_or("").starts_with("RewardMarkerCreate")) {
+        if (t->lastAttribute("CREATE").value_or("").starts_with("RewardMarkerCreate")) {
             o.rewardMarker.emplace(); // (createRewardMarker: every kind, always)
         }
         if (o.updateFn == "FlagUpdate") {
@@ -391,7 +395,7 @@ NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const th
                 }
             }
         }
-        if (const auto u = t->attribute("USE"); u && u->starts_with("WandUse")) {
+        if (const auto u = t->lastAttribute("USE"); u && u->starts_with("WandUse")) {
             // WandUse <charges> <missile> <shots a second> <SINGLE_SHOT | MULTI_SHOT> <sound> ...
             char missile[64] = {};
             char shot[32] = {};
@@ -428,7 +432,7 @@ NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const th
         // multiplier.)
         namespace oc = things::ObjectClass;
         const bool quest = w.quest();
-        const auto create = t->attribute("CREATE").value_or("");
+        const auto create = t->lastAttribute("CREATE").value_or("");
         const things::EquipDef* equip = nullptr;
         if (w.modifierDb && t->lastAttribute("HEALTH")) {
             if (create.starts_with("WeaponCreate")) {
@@ -460,12 +464,12 @@ NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const th
             o.charges = static_cast<std::uint8_t>(static_cast<float>(o.charges) * m);
             o.maxCharges = static_cast<std::uint8_t>(static_cast<float>(o.maxCharges) * m);
         }
-        if (const auto c = t->attribute("CREATE"); c && c->starts_with("ObeliskCreate")) {
+        if (const auto c = t->lastAttribute("CREATE"); c && c->starts_with("ObeliskCreate")) {
             o.value = 50; // (createFnObelisk: full, its mana 0-50)
         } else if (c && c->starts_with("AnimCreate")) {
             o.xStatus |= 2; // (createFnAnim: shut, whole)
         }
-        if (const auto d = t->attribute("DIE")) { // ("%s %s", the type and a sound)
+        if (const auto d = t->lastAttribute("DIE")) { // ("%s %s", the type and a sound)
             const std::string s(*d);
             char fn[64] = {};
             char arg[128] = {};
@@ -475,23 +479,23 @@ NOX_NOINLINE const things::ThingDef* describeTypeFresh(ServerObject& o, const th
             o.dieType = arg;
             o.dieSound = static_cast<std::uint16_t>(soundNumber(w, sound)); // (noxcpp: or a mod's own)
         }
-        if (const auto d = t->attribute("DAMAGE")) {
+        if (const auto d = t->lastAttribute("DAMAGE")) {
             o.damageFn = std::string(d->substr(0, d->find(' ')));
         }
-        if (const auto d = t->attribute("DAMAGESOUND")) {
+        if (const auto d = t->lastAttribute("DAMAGESOUND")) {
             o.damageSoundFn = std::string(d->substr(0, d->find(' ')));
         }
         if (o.updateFn == "LifetimeUpdate") { // ("%d", the frames it lasts)
-            o.value = std::atoi(std::string(t->attribute("UPDATE")->substr(14)).c_str());
+            o.value = std::atoi(std::string(t->lastAttribute("UPDATE")->substr(14)).c_str());
         } else if (o.updateFn == "SkullUpdate") { // (its missile's name)
-            const std::string u(*t->attribute("UPDATE"));
+            const std::string u(*t->lastAttribute("UPDATE"));
             o.shooter.emplace();
             if (const auto space = u.find(' '); space != std::string::npos) {
                 o.shooter->missile = u.substr(space + 1, u.find(' ', space + 1) - space - 1);
             }
         }
         // Its CREATE, after the type's fields (MonsterCreate: monsters.hpp).
-        if (t->attribute("CREATE").value_or("") == "MonsterCreate") {
+        if (t->lastAttribute("CREATE").value_or("") == "MonsterCreate") {
             createMonster(o, w.monsterDb ? w.monsterDb->find(o.typeName) : nullptr, w.gameFlags, t);
         }
     }
@@ -639,7 +643,7 @@ static void readItemXfer(World& world, ServerObject& o, const map::ObjectXfer& x
     const bool quest = world.quest();
     // A weapon's or armour's health from the file (at most its most) out of a network game or
     // while a quest's .plr is applied; else its definition's durability.
-    const bool anyTransfer = quest && std::ranges::any_of(world.objects(), [](const auto& kv) { return kv.second.player && kv.second.player->transfer; });
+    const bool anyTransfer = quest && std::ranges::any_of(world.playerUnits(), [](const ServerObject* p) { return p->player->transfer; });
     const auto health = [&](std::uint16_t fileHealth, const things::EquipDef* def) {
         const std::uint16_t h = std::min(fileHealth, o.maxHealth);
         if (!network || (quest && anyTransfer)) {
@@ -877,11 +881,8 @@ static void readNpcXfer(World& w, ServerObject& o, const map::ObjectXfer& xfer, 
     m.onHearEnemy = block(x->scripts.hearEnemy);
     m.onEndOfWaypoint = block(x->scripts.endOfWaypoint);
     m.onLostEnemy = block(x->scripts.lostEnemy);
-    // Its facing (xferDirectionToAngle: Direction1 and 2).
-    if (-1 <= x->direction[0] && x->direction[0] <= 1 && -1 <= x->direction[1] && x->direction[1] <= 1) {
-        static constexpr std::uint16_t kAngles[9] = {0xA0, 0xC0, 0xE0, 0x80, 0, 0, 0x60, 0x40, 0x20};
-        o.direction = kAngles[(x->direction[1] * 3 + x->direction[0]) + 4];
-    }
+    // Its facing (Direction1 and 2).
+    o.direction = facingAngle(x->direction[0], x->direction[1]).value_or(o.direction);
     // (The u32 after the hooks is read into a local and dropped.) The six colours.
     for (std::size_t i = 0; i < x->colors.size(); ++i) {
         setNpcColor(o, static_cast<std::uint8_t>(i), x->colors[i]);
@@ -1159,12 +1160,8 @@ static ServerObject readObject(const map::ObjectXfer& xfer, std::string_view typ
             m.field329 = std::bit_cast<float>(x.unknown329);
             m.field330 = std::bit_cast<float>(x.unknown330);
             m.startAction = MonsterAction::byName(x.action);
-            // Its facing (xferDirectionToAngle: Direction1 and 2 from the
-            // record's way, the table by dy x 3 + dx).
-            if (-1 <= x.direction[0] && x.direction[0] <= 1 && -1 <= x.direction[1] && x.direction[1] <= 1) {
-                static constexpr std::uint16_t kAngles[9] = {0xA0, 0xC0, 0xE0, 0x80, 0, 0, 0x60, 0x40, 0x20};
-                o.direction = kAngles[(x.direction[1] * 3 + x.direction[0]) + 4];
-            }
+            // Its facing (Direction1 and 2 from the record's way).
+            o.direction = facingAngle(x.direction[0], x.direction[1]).value_or(o.direction);
             // Its spells by name (the table emptied first), their delays, its power.
             m.spells.fill(0);
             for (const auto& sp : x.spells) {
@@ -3168,6 +3165,17 @@ std::uint8_t World::wallVariations(int material) const
                                                                                            : 0;
 }
 
+std::vector<ServerObject*> World::stillListed()
+{
+    std::vector<ServerObject*> out;
+    for (const std::uint32_t e : loadOrder) {
+        if (ServerObject* o = byExtent(e); o && o->holder == 0) {
+            out.push_back(o);
+        }
+    }
+    return out;
+}
+
 int World::wallMaterial(std::string_view name) const
 {
     // wallTileByName.
@@ -3628,10 +3636,16 @@ void World::sweepDeleted(std::minstd_rand* dropRng, const std::vector<std::uint3
         marked0 = nullptr;
     }
     // The last sweep's are freed now (at this tick's end: DeletedAt an earlier frame):
+    // the clients that know them told (in the update that first sends what was made
+    // beside the deletion, so one thing put in another's place leaves no frame without either),
     // off the grid and the missiles' list (servFinalizeDelObject), their extents
     // given back.
     for (Dying& d : dying_) {
-        grid_.release(d.node.mapped());
+        ServerObject& o = d.node.mapped();
+        if (o.holder == 0) {
+            removed_.push_back({o.extent, (o.xStatus & ServerObject::kXStatusFades) != 0});
+        }
+        grid_.release(o);
     }
     dying_.clear();
     for (const std::uint32_t e : std::exchange(lingeringExtents_, {})) {
@@ -3749,9 +3763,7 @@ void World::sweepDeleted(std::minstd_rand* dropRng, const std::vector<std::uint3
             }
         }
         std::ranges::sort(slaves, [](const auto& a, const auto& b) {
-            return a.first != b.first ? a.first < b.first
-                   : a.second->ownedOrder != b.second->ownedOrder ? a.second->ownedOrder > b.second->ownedOrder
-                                                                  : a.second->extent > b.second->extent;
+            return a.first != b.first ? a.first < b.first : newestOwnedFirst(a.second, b.second);
         });
         // The deleted ones and the things they own, both sorted by owner: walked side by side.
         auto next = slaves.begin();
@@ -3798,9 +3810,6 @@ void World::sweepDeleted(std::minstd_rand* dropRng, const std::vector<std::uint3
                 --gi->second.generator->active;
             }
             it->second.spawnedBy = 0;
-        }
-        if (it->second.holder == 0) {
-            removed_.push_back(it->first);
         }
         if (ServerObject* h = it->second.holder ? byExtent(it->second.holder) : nullptr) {
             std::erase(h->inventory, it->first);

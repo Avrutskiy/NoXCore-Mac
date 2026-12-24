@@ -186,7 +186,6 @@ me::AutoEdgeOptions MapEditor::edgeOptions() const
 {
     me::AutoEdgeOptions o;
     o.wallBlock = floorWallBlock_;
-    if (floorOnTop_) o.onTop = brush_.floor;
     if (floorExclude_ >= 0) o.excludeFloor = floorExclude_;
     if (floorOnly_ >= 0) o.onlyFloor = floorOnly_;
     if (floorCover_ >= 0) o.coverFloor = floorCover_;
@@ -199,8 +198,28 @@ me::FloorBrush MapEditor::floorBrush() const
 {
     me::FloorBrush b = brush_;
     b.edges = edgeOptions();
+    // The painted floor on top: only for the modes that lay it (Recompute Edges, walls' edges, the
+    // edges-only brush and the edge tool's "From the edge rules" go by the rules).
+    using Mode = me::FloorBrush::Mode;
+    if (floorOnTop_ && (b.mode == Mode::Paint || b.mode == Mode::Replace || b.mode == Mode::Fill)) b.edges.onTop = brush_.floor;
     b.seed = strokeSeed_;
     return b;
+}
+
+me::Op MapEditor::edgeAutoOp(const std::set<me::TileCell>& cells)
+{
+    // The tiles clicked get auto-edge again: hand-placed marks on them let go.
+    for (const auto c : cells) paint_.customEdges.erase(c);
+    if (edgeFromRules_) return me::autoEdgeOp(doc_, things_, rules_, edgeOptions(), cells, paint_.customEdges);
+    me::PickedLap lap;
+    lap.edge = edgeSet_;
+    if (edgeAutoFloor_ >= 0) lap.showFloor = edgeAutoFloor_;
+    lap.wallBlock = floorWallBlock_;
+    lap.seed = paint_.edgeSeed;
+    if (floorExclude_ >= 0) lap.excludeFloor = floorExclude_;
+    if (floorOnly_ >= 0) lap.onlyFloor = floorOnly_;
+    if (edgeOnto_) return me::lapOntoOp(doc_, things_, lap, cells, paint_.customEdges);
+    return me::lapOutwardOp(doc_, things_, rules_, lap, cells, paint_.customEdges);
 }
 
 // --- The view ------------------------------------------------------------------------------------
@@ -652,9 +671,8 @@ void MapEditor::edgeInput(const me::WorldPoint& w, bool hovered)
     if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         if (t) edgeStroke_.insert(*t);
     } else {
-        // Auto: the tiles dragged over get auto-edge again (hand-placed marks on them let go).
-        for (const auto c : edgeStroke_) paint_.customEdges.erase(c);
-        perform(me::autoEdgeOp(doc_, things_, rules_, edgeOptions(), edgeStroke_, paint_.customEdges));
+        // Auto: the tiles dragged over lap outward (or get the rules' edges again), one op.
+        perform(edgeAutoOp(edgeStroke_));
         edgeStroke_.clear();
     }
 }
@@ -672,7 +690,8 @@ void MapEditor::drawToolOverlay(ImDrawList* dl, const ImVec2& origin)
         dl->AddPolyline(q, 4, c, ImDrawFlags_Closed, thick);
     };
     // Special walls tinted: secret blue, breakable red, window cyan (the old editor fork's toggle).
-    if (settings_.layers.specialWalls && settings_.layers.walls) {
+    // (The simple view's walls have these colours already.)
+    if (settings_.layers.specialWalls && settings_.layers.walls && settings_.layers.view == 0) {
         const auto cell = [&](int x, int y, ImU32 c) {
             dl->AddRectFilled(S(x * 23.0f + 3, y * 23.0f + 3), S(x * 23.0f + 20, y * 23.0f + 20), c, 3 * z);
         };
@@ -1056,7 +1075,7 @@ void MapEditor::wallToolPanel()
     ImGui::Checkbox(NOX_TRI("editor.tools.wall.replace", "Replace existing walls"), &wallReplace_);
     ImGui::Checkbox(NOX_TRI("editor.tools.wall.edges", "Recompute floor edges at walls"), &wallEdges_);
     help(NOX_TRC("editor.tools.wall.edges_help",
-                 "Placing or removing walls recomputes the auto-edges of the floor tiles the walls touch (wall block: no edge laps across a wall). Hand-edited tiles are kept."));
+                 "Placing or removing walls redoes the floor edges across them by the edge rules (wall block: no edge laps across a wall), where the tiles on both sides have just the rules' edges. Edges made any other way (a stock map's, hand-edited tiles) are kept."));
     ImGui::Checkbox(NOX_TRI("editor.tools.wall.reface", "Re-face neighbours on erase"), &wallReface_);
     help(NOX_TRC("editor.tools.wall.reface_help", "A removed wall's neighbours take the shape of what they still join (the old editor left them as they were)."));
 }
@@ -1184,7 +1203,9 @@ void MapEditor::edgeToolPanel()
     ImGui::SeparatorText(NOX_TRC("editor.tools.edges.heading", "Edges"));
     int mode = static_cast<int>(edgeMode_);
     ImGui::RadioButton(NOX_TRI("editor.tools.edges.auto", "Auto"), &mode, 0);
-    help(NOX_TRC("editor.tools.edges.auto_help", "Click or drag: the tiles get their auto-edges again (with the floor tool's edge options)."));
+    help(NOX_TRC("editor.tools.edges.auto_help",
+                 "Click or drag: edges in the edge set below, outward over the neighbours or onto the clicked tiles; the shapes and directions "
+                 "are picked for you (no lap from or onto holes, or across walls with the floor tool's Wall block)."));
     ImGui::SameLine();
     ImGui::RadioButton(NOX_TRI("editor.tools.edges.add", "Add"), &mode, 1);
     help(NOX_TRC("editor.tools.edges.add_help", "Click a tile: the edge below goes on top of its edges."));
@@ -1192,11 +1213,44 @@ void MapEditor::edgeToolPanel()
     ImGui::RadioButton(NOX_TRI("editor.tools.edges.remove", "Remove"), &mode, 2);
     help(NOX_TRC("editor.tools.edges.remove_help", "Click a tile: its last edge goes (Shift: every edge of the set below)."));
     edgeMode_ = static_cast<EdgeMode>(mode);
+    const bool autoMode = edgeMode_ == EdgeMode::Auto;
+    if (autoMode) {
+        ImGui::Checkbox(NOX_TRI("editor.tools.edges.from_rules", "From the edge rules"), &edgeFromRules_);
+        help(NOX_TRC("editor.tools.edges.from_rules_help",
+                     "Auto by the edge rules instead: the floor priority decides which floor laps, and each pair gets the stock maps' edge "
+                     "(with the floor tool's edge options). Outward or onto, the edge set and the floor below aren't used."));
+        // The floor brush's two filters (the old editor's "Tile to ignore" and "Ignore all but"),
+        // the same settings as the floor tool's: every Auto way uses them.
+        const char* shared = NOX_TRC("editor.tools.edges.filters_help", "The floor tool's setting too: a floor picked here is picked there.");
+        ImGui::TextDisabled("%s", NOX_TRC("editor.tools.floor.exclude", "Exclude floor (its tiles keep their edges):"));
+        help(shared);
+        floorPicker("edgeexclude", floorExclude_, true);
+        ImGui::TextDisabled("%s", NOX_TRC("editor.tools.floor.only", "Only lap floor (other edges stay):"));
+        help(shared);
+        floorPicker("edgeonly", floorOnly_, true);
+    }
     ImGui::TextDisabled("%s", NOX_TRC("editor.tools.edges.mouse_hint", "Right click removes the last edge (Shift: all of the set); Alt+click picks one."));
+    ImGui::BeginDisabled(autoMode && edgeFromRules_); // (the rules pick the way, the set and the floor)
+    if (autoMode) {
+        int way = edgeOnto_ ? 1 : 0;
+        ImGui::RadioButton(NOX_TRI("editor.tools.edges.outward", "Outward"), &way, 0);
+        editor::disabled_too::help(NOX_TRC("editor.tools.edges.outward_help", "The clicked tiles' floor laps over every neighbour of another floor."));
+        ImGui::SameLine();
+        ImGui::RadioButton(NOX_TRI("editor.tools.edges.onto", "Onto the clicked tiles"), &way, 1);
+        editor::disabled_too::help(NOX_TRC("editor.tools.edges.onto_help",
+                                           "The old editor's Auto Edge: every neighbour of another floor laps onto the clicked tiles."));
+        edgeOnto_ = way == 1;
+    }
     ImGui::TextDisabled("%s", NOX_TRC("editor.tools.edges.set", "Edge set:"));
     edgePicker("edgeset", edgeSet_);
-    ImGui::TextDisabled("%s", NOX_TRC("editor.tools.edges.floor", "Floor blended in:"));
-    floorPicker("edgefloor", edgeFloor_);
+    if (autoMode) {
+        ImGui::TextDisabled("%s", NOX_TRC("editor.tools.edges.auto_floor", "Floor blended in (none: the lapping tile's own):"));
+        floorPicker("edgeautofloor", edgeAutoFloor_, true);
+    } else {
+        ImGui::TextDisabled("%s", NOX_TRC("editor.tools.edges.floor", "Floor blended in:"));
+        floorPicker("edgefloor", edgeFloor_);
+    }
+    ImGui::EndDisabled();
     if (edgeSet_ >= 0 && static_cast<std::size_t>(edgeSet_) < things_.edges.size()) {
         const auto& set = things_.edges[static_cast<std::size_t>(edgeSet_)];
         const int n = 2 * (set.rows + set.cols);
@@ -1206,6 +1260,7 @@ void MapEditor::edgeToolPanel()
         const float s = ImGui::GetFrameHeight() * 1.6f;
         // The base shown under the masks: the tile under the mouse's floor, else the brush's.
         int base = brush_.floor;
+        ImGui::BeginDisabled(autoMode); // (Auto picks the directions itself)
         for (int d = 0; d < n; ++d) {
             if (d % 5 != 0) ImGui::SameLine();
             ImGui::PushID(d);
@@ -1224,6 +1279,7 @@ void MapEditor::edgeToolPanel()
             }
             ImGui::PopID();
         }
+        ImGui::EndDisabled();
         edgeDirection_ = std::clamp(edgeDirection_, 0, n - 1);
     }
     ImGui::Checkbox(NOX_TRI("editor.tools.edges.mark_custom", "Mark hand-edited tiles"), &edgeMarkCustom_);
@@ -1562,6 +1618,16 @@ bool MapEditor::toolStep(const std::string& step)
                     : *v8 == "erase" ? WallMode::Erase : *v8 == "pick" ? WallMode::Pick : WallMode::Draw;
     } else if (const auto v9 = value("edgemode:")) {
         edgeMode_ = *v9 == "auto" ? EdgeMode::Auto : *v9 == "remove" ? EdgeMode::Remove : EdgeMode::Add;
+    } else if (const auto ve = value("edgerules:")) {
+        edgeFromRules_ = *ve == "1";
+    } else if (const auto vo = value("edgeonto:")) {
+        edgeOnto_ = *vo == "1";
+    } else if (const auto vc = value("edgeautofloor:")) {
+        edgeAutoFloor_ = floorByName(*vc); // (none or unknown: the clicked tile's own)
+    } else if (const auto vx = value("floorexclude:")) {
+        floorExclude_ = floorByName(*vx); // (none or unknown: no filter)
+    } else if (const auto vy = value("flooronly:")) {
+        floorOnly_ = floorByName(*vy);
     } else if (const auto v10 = value("edgedir:")) {
         edgeDirection_ = std::atoi(v10->c_str());
     } else if (const auto vk = value("wallkind:")) {
@@ -1622,7 +1688,7 @@ bool MapEditor::toolStep(const std::string& step)
                 const float t = static_cast<float>(i) / static_cast<float>(steps);
                 if (const auto c = me::tileAt(n[0] + (n[2] - n[0]) * t, n[1] + (n[3] - n[1]) * t)) cells.insert(*c);
             }
-            perform(me::autoEdgeOp(doc_, things_, rules_, edgeOptions(), cells, paint_.customEdges));
+            perform(edgeAutoOp(cells));
         }
     } else if (const auto v14 = value("outline:")) {
         const auto n = numbers(*v14);

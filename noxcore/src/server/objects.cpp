@@ -103,8 +103,9 @@ bool Objects::acts(const ServerObject& o)
 
 int Objects::rechargeRate(const ServerObject* item) const
 {
-    // getRechargeRate: an Oblivion staff's OblivionStaffRechargeRate, else its
-    // enchantments' (positions 2-3) ReplenishmentEffect, else none.
+    // getRechargeRate: an Oblivion staff's OblivionStaffRechargeRate, else the int of the first
+    // of its enchantments (positions 2-3) whose ATTACKEFFECT is ReplenishmentEffect (its number
+    // read as an int, -1 when it has none), else none.
     if (!item) {
         return 0;
     }
@@ -113,10 +114,8 @@ int Objects::rechargeRate(const ServerObject* item) const
     }
     if (fight.modifiers) {
         for (std::size_t i = 2; i < 4; ++i) {
-            if (const auto* m = fight.modifiers->modifier(item->modifiers[i])) {
-                if (const auto it = m->effects.find("ReplenishmentEffect"); it != m->effects.end()) {
-                    return static_cast<int>(it->second);
-                }
+            if (const auto* m = fight.modifiers->modifier(item->modifiers[i]); m && m->attack.fn == things::EffectFn::Replenishment) {
+                return m->attack.count;
             }
         }
     }
@@ -382,7 +381,7 @@ void owe(const ServerObject& o, std::uint32_t& owed)
 void updateSound(World& world, const ServerObject& o, int n)
 {
     const things::ThingDef* t = world.thingDb ? world.thingDb->findThing(o.typeName) : nullptr;
-    const auto u = t ? t->attribute("UPDATE") : std::nullopt;
+    const auto u = t ? t->lastAttribute("UPDATE") : std::nullopt;
     if (!u) {
         return;
     }
@@ -436,6 +435,21 @@ void setOnOff(ServerObject& o, bool on)
         o.flags &= ~ObjFlag::Enabled;
     }
     owe(o, o.enableOwed);
+}
+
+void switchObject(World& world, ServerObject& o, bool on)
+{
+    setOnOff(o, on); // (unitSetOnOff: clients told)
+    if (o.classes & 0x10042000u) {
+        if (on) {
+            o.flags &= ~ObjFlag::NoCollide;
+        } else {
+            o.flags |= ObjFlag::NoCollide;
+        }
+    }
+    if (on && !(o.classes & things::ObjectClass::Missile)) {
+        queueMotion(world, o); // (objectSetOn's unitHasCollideOrUpdateFn)
+    }
 }
 
 void setXStatus(ServerObject& o, std::uint32_t bits)
@@ -1633,6 +1647,7 @@ void Objects::update(ServerObject& o)
     case NameId::FistUpdate: // updateFist
         if (o.z <= 0 && !(o.flags & ObjFlag::Landed)) {
             playSound(world, 0x30, o);
+            makeScorch(world, things, o.x, o.y, 2, fight.rng, fight.frame); // (sMakeScorch, large)
             o.flags |= ObjFlag::Landed;
             pointFx(world, 0x8A, o.radius + o.x, o.y);
             pointFx(world, 0x8A, o.x - o.radius, o.y);
@@ -1649,6 +1664,7 @@ void Objects::update(ServerObject& o)
     case NameId::MeteorUpdate: // meteorExplode
         if (o.z <= 0) {
             playSound(world, 0x57, o);
+            makeScorch(world, things, o.x, o.y, 2, fight.rng, fight.frame); // (sMakeScorch, large)
             jiggle(world, o.x, o.y, 10);
             if (things.findThing("MeteorExplode")) {
                 world.spawn(things, "MeteorExplode", o.x, o.y).flags |= ObjFlag::Active;

@@ -6,12 +6,16 @@
 #include "effects_draw.hpp"
 #include "language_pick.hpp"
 #include "mod_hotkeys.hpp"
+#include "resolutions.hpp"
 #include "snapshot_pacing.hpp"
+#include "sound_parts.hpp"
 
 #include "noxcore/io/file.hpp"
 #include "noxcore/things/object_class.hpp"
 #include "noxcore/util/text.hpp"
 
+#include <span>
+#include <sstream>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -58,10 +62,15 @@ void applySettings(App& app, const nox::config::Config& config)
     }
     if (const auto mode = config.setting("VideoMode")) {
         if (const auto wh = parseSize(*mode)) {
-            // One of the game's resolutions: never more of the world than its largest, or than the
-            // ultra widescreen 1376 x 576 when wider than 1024.
-            app.viewWidth = std::clamp(wh->first, 320, 1376);
-            app.viewHeight = std::clamp(wh->second, 240, app.viewWidth > 1024 ? 576 : 768);
+            // One of the resolutions Options offers, or a size held to the smaller ones.
+            const auto [width, height] = viewSizeOf(wh->first, wh->second);
+            // Changed in a game we host: the host told, so it sends what the new view shows. (Another
+            // host learns it at the next join.)
+            if (app.host && app.live && (width != app.viewWidth || height != app.viewHeight)) {
+                app.host->post([width, height](nox::server::GameHost& g) { g.setHostView(width, height); });
+            }
+            app.viewWidth = width;
+            app.viewHeight = height;
         }
     }
     if (const auto size = config.setting("VideoSize")) {
@@ -93,8 +102,12 @@ void saveSettings(App& app)
     }
     try {
         const auto& dir = backend::settingsDirectory(app.gameDir);
-        nox::config::saveConfig(dir, app.input->config());
+        nox::config::saveConfig(dir, soundparts::written(app.input->config(), app.soundOn));
         SDL_Log("saved %s", nox::pathUtf8(dir / "nox.cfg").c_str());
+        if (const auto off = soundparts::toKeep(app.input->config(), app.soundOn); off != app.volumesOff) {
+            app.volumesOff = off;
+            saveExtras(app, currentExtras(app));
+        }
     } catch (const std::exception& ex) {
         SDL_Log("nox.cfg: %s", ex.what());
     }
@@ -128,6 +141,8 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
     }
     std::ifstream in(file);
     std::string line;
+    bool perPixel = true; // Lighting: two lines, PerPixelLight as ever and DynamicShadows with it alone
+    bool shadows = false;
     while (std::getline(in, line)) {
         const auto eq = line.find('=');
         if (eq == std::string::npos) {
@@ -146,7 +161,20 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
         } else if (name == "Bloom") {
             e.bloom = on;
         } else if (name == "PerPixelLight") {
-            e.perPixelLight = on;
+            perPixel = on;
+        } else if (name == "DynamicShadows") {
+            shadows = on;
+        } else if (name == "AmbientLight") {
+            e.ambientLight = a11y::stepped(std::atoi(line.c_str() + eq + 1), OptionsWindow::kAmbientMin, OptionsWindow::kAmbientMax,
+                                           OptionsWindow::kAmbientStep);
+        } else if (name == "AutoAmbient") {
+            e.autoAmbient = on;
+        } else if (name == "LightLooks") {
+            std::string v = line.substr(eq + 1); // (as --light-looks: light_looks.hpp)
+            std::erase_if(v, [](char c) { return c == ' ' || c == '\t' || c == '\r'; });
+            if (LightLooks looks; looks.set(v)) {
+                e.looks = looks;
+            }
         } else if (name == "SmoothEffects") {
             e.smoothEffects = on;
         } else if (name == "HDSpellFX") {
@@ -173,6 +201,10 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
             std::string v = line.substr(eq + 1);
             std::erase_if(v, [](char c) { return c == ' ' || c == '\t' || c == '\r'; });
             e.language = nox::util::lowered(v);
+        } else if (name == whatsnew::kSetting) {
+            e.whatsNewSeen = nox::util::trim(std::string_view(line).substr(eq + 1)); // ((noxcpp) whats_new.hpp)
+        } else if (const auto off = std::ranges::find(soundparts::kKept, name); off != soundparts::kKept.end()) {
+            e.volumesOff[static_cast<std::size_t>(off - soundparts::kKept.begin())] = std::clamp(std::atoi(line.c_str() + eq + 1), 0, 0x4000);
         } else if (name == "HanSizeBump") {
             e.hanSizeBump = std::clamp(std::atoi(line.c_str() + eq + 1), 0, kHanSizeBumpMost);
         } else if (name == "Gamma") {
@@ -236,14 +268,43 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
             }
         }
     }
+    e.lighting = !perPixel ? e.kLightGrid : shadows ? e.kLightShadows : e.kLightPixel;
     return e;
 }
 
-/// Writes noxcore.cfg from the switches (what loadExtras reads back).
-void saveExtras(const App& app, const OptionsWindow::Extras& e)
+/// `text` as the whole of a settings file, line ends as the system's; the old file stays when it
+/// can't be written.
+static bool writeText(const fs::path& file, std::string_view text)
 {
-    std::ofstream out(backend::settingsDirectory(app.gameDir) / "noxcore.cfg", std::ios::trunc);
-    out << "FrameRate = " << e.frameRate << "\nBloom = " << e.bloom << "\nPerPixelLight = " << e.perPixelLight
+    std::string bytes;
+#ifdef _WIN32
+    bytes.reserve(text.size() + 128);
+    for (const char c : text) {
+        if (c == '\n') {
+            bytes += '\r';
+        }
+        bytes += c;
+    }
+#else
+    bytes = text;
+#endif
+    try {
+        nox::rewriteFileBytes(file, std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
+        return true;
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+/// Writes noxcore.cfg from the switches (what loadExtras reads back).
+void saveExtras(App& app, const OptionsWindow::Extras& e)
+{
+    app.extrasToWrite.reset(); // (one still waiting is older than these)
+    std::ostringstream out;
+    out << "FrameRate = " << e.frameRate << "\nBloom = " << e.bloom << "\nPerPixelLight = " << (e.lighting != e.kLightGrid)
+        << "\nDynamicShadows = " << (e.lighting == e.kLightShadows) << "\nAmbientLight = " << e.ambientLight
+        << "\nAutoAmbient = " << e.autoAmbient
+        << "\nLightLooks = " << e.looks.text()
         << "\nSmoothEffects = " << e.smoothEffects << "\nHDSpellFX = " << e.hdSpellFx << "\nSmoothing = " << e.smoothing
         << "\nHDImages = " << e.hdImages << "\nOriginalFonts = " << e.originalFonts << "\nGamma = " << e.gamma << "\nMouseAccel = " << e.mouseAccel
         << "\nMouseSpeed = " << e.mouseSpeed << "\nMouseSpeed3D = " << e.mouseSpeed3D << "\nKillFeed = " << e.killFeed << "\nDisplay = " << e.display
@@ -262,6 +323,14 @@ void saveExtras(const App& app, const OptionsWindow::Extras& e)
     if (e.hanSizeBump != kHanSizeBump) {
         out << "HanSizeBump = " << e.hanSizeBump << "\n"; // (only when set)
     }
+    if (!e.whatsNewSeen.empty()) {
+        out << whatsnew::kSetting << " = " << e.whatsNewSeen << "\n"; // ((noxcpp) whats_new.hpp; only when set)
+    }
+    for (std::size_t i = 0; i < app.volumesOff.size(); ++i) {
+        if (app.volumesOff[i] != 0) {
+            out << soundparts::kKept[i] << " = " << app.volumesOff[i] << "\n"; // (only while the part is off)
+        }
+    }
     for (std::size_t i = 0; i < e.modAbilityKeys.size(); ++i) {
         out << "ModAbilityKey" << (i + 1) << " = " << e.modAbilityKeys[i] << "\n";
     }
@@ -274,8 +343,17 @@ void saveExtras(const App& app, const OptionsWindow::Extras& e)
             out << name << " = " << key << "\n"; // (only a setting's name and a key's: a line each)
         }
     }
-    if (!out) {
+    if (!writeText(backend::settingsDirectory(app.gameDir) / "noxcore.cfg", out.view())) {
         SDL_Log("noxcore.cfg: couldn't write it");
+    }
+}
+
+/// The Options' last change written to noxcore.cfg, once no other has followed for a moment (a
+/// slider dragged across changes at every step), or at once with no `nowMs`.
+void writeExtras(App& app, std::optional<std::uint64_t> nowMs)
+{
+    if (app.extrasToWrite && (!nowMs || *nowMs - app.extrasChangedMs >= 400)) {
+        saveExtras(app, *std::exchange(app.extrasToWrite, std::nullopt));
     }
 }
 
@@ -285,7 +363,10 @@ OptionsWindow::Extras currentExtras(const App& app)
     OptionsWindow::Extras e;
     e.frameRate = app.showFps;
     e.bloom = app.bloom != nullptr;
-    e.perPixelLight = app.light.perPixel();
+    e.lighting = app.light.shadows() || app.shadowSetup.waiting ? e.kLightShadows : app.light.perPixel() ? e.kLightPixel : e.kLightGrid;
+    e.ambientLight = app.dynamic.ambientLight;
+    e.autoAmbient = app.dynamic.autoAmbientOn;
+    e.looks = app.dynamic.looks;
     e.smoothEffects = fxdraw::smoothOn();
     e.hdSpellFx = fxdraw::spellFxOn();
     e.smoothing = app.smoothing;
@@ -311,6 +392,7 @@ OptionsWindow::Extras currentExtras(const App& app)
     e.exactMaths = app.exactMaths;
     e.updateCheck = app.updateCheck;
     e.updateLocation = app.updatePackaged;
+    e.whatsNewSeen = app.whatsNew.seen;
     e.recordGames = app.recordGames;
     e.setAccessibility(a11y::current());
     e.pendingView = static_cast<int>(app.pendingView);
@@ -358,6 +440,11 @@ void applyDisplay(App& app)
     }
     if (!ok) {
         SDL_Log("display: %s", SDL_GetError());
+    }
+    // (Fullscreen alone sets the monitor's mode, which can leave it black a while: a movie waits for it.)
+    app.screenSwitchedMs = ok && app.display == 2 ? SDL_GetTicks() : 0;
+    if (app.movie) {
+        app.movie->setScreenSwitched(app.screenSwitchedMs);
     }
     SDL_Log("display: %s, vsync %s", app.display == 2 ? "fullscreen" : app.display == 1 ? "fullscreen windowed" : "windowed",
             app.vsync ? "on" : "off");
@@ -485,7 +572,7 @@ void setOtherUnits(App& app)
 void preloadMap(App& app, const std::string& name)
 {
     if (app.sprites && app.sprites->usingPack() && app.view && app.art) {
-        app.sprites->beginMap(app.view->preloadList(app.map, *app.art, *app.sprites, name));
+        app.sprites->beginMap(app.view->preloadList(app.map, *app.art, *app.sprites, name, app.light.shadows()));
     } else if (app.sprites) {
         app.sprites->beginMap({}); // (no pack: only the last map's decoded pixels go)
     }
@@ -498,10 +585,27 @@ void preloadSession(App& app)
     if (app.sprites && app.sprites->usingPack() && app.art) {
         const std::uint64_t start = SDL_GetTicksNS();
         std::string counts;
-        const auto images = sessionImages(app.things, *app.art, *app.sprites, &counts);
+        const auto images = sessionImages(app.things, *app.art, *app.sprites, app.light.shadows(), &counts);
         SDL_Log("session images: %zu HD (%s), listed in %.1f ms", images.images.size(), counts.c_str(),
                 static_cast<double>(SDL_GetTicksNS() - start) / 1e6);
         app.sprites->beginSession(images);
+    }
+}
+
+/// Every picture dropped and made again as it's drawn: from the HD image pack (as they were, if it can't be
+/// used), or from video.bag.
+void remakePictures(App& app, bool hdImages)
+{
+    if (!hdImages) {
+        app.sprites->setPack(nullptr);
+        SDL_Log("images: video.bag");
+        return;
+    }
+    bool checkSources = false; // (another video.idx's pack with source keys: setPack checks each slot)
+    if (auto pack = SpriteCache::openPack(app.imagePack, app.gameDir / "video.idx", &checkSources)) {
+        app.sprites->setPack(std::move(pack), app.hdDecodeSync ? fs::path() : app.imagePack, checkSources);
+        preloadSession(app);
+        preloadMap(app, app.viewMap);
     }
 }
 
@@ -549,18 +653,34 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
     app.interpolator.setScrolling(app.smoothScrolling);
     app.interpolator.setPrediction(app.predictMovement);
     setOtherUnits(app);
+    app.dynamic.ambientLight = e.ambientLight;
+    app.dynamic.autoAmbientOn = e.autoAmbient;
+    app.dynamic.looks = e.looks;
+    // (The lights before the images: what's drawn without its painted shadow is wanted that way too.)
+    const bool shadows = app.light.shadows();
+    bool wantsShadows = app.shaders && app.white && e.lighting == e.kLightShadows;
+    if (!wantsShadows) {
+        shadowMasksNotWanted(app);
+    } else if (!shadowMasksReady(app, e.hdImages && !app.imagePack.empty())) {
+        wantsShadows = false; // (Pixel Light, till the player has said whether to make the masks)
+    }
+    if (app.shaders && app.white) {
+        app.light.setPerPixel(e.lighting != e.kLightGrid ? app.shaders->light() : nullptr, app.white);
+        app.light.setShadows(app.renderer, wantsShadows ? app.shaders->lightShadow() : nullptr);
+        app.light.setSkyBlur(app.shaders->blur());
+    }
+    if (!app.light.shadows()) {
+        app.dynamic.releaseGpu(app); // (the looks' textures, as big as the view)
+    }
     // Use HD Images: the pack's images (upscaled ones and the originals), or video.bag's.
     if (app.sprites && e.hdImages != app.sprites->usingPack()) {
-        if (e.hdImages && !app.imagePack.empty()) {
-            bool checkSources = false; // (another video.idx's pack with source keys: setPack checks each slot)
-            if (auto pack = SpriteCache::openPack(app.imagePack, app.gameDir / "video.idx", &checkSources)) {
-                app.sprites->setPack(std::move(pack), app.hdDecodeSync ? fs::path() : app.imagePack, checkSources);
-                preloadSession(app);
-                preloadMap(app, app.viewMap);
-            }
-        } else if (!e.hdImages) {
-            app.sprites->setPack(nullptr);
-            SDL_Log("images: video.bag");
+        if (!e.hdImages || !app.imagePack.empty()) {
+            remakePictures(app, e.hdImages);
+        }
+    } else if (app.light.shadows() != shadows && app.sprites && app.sprites->usingPack()) {
+        preloadSession(app); // (its images without their painted shadows, or no more of those)
+        if (app.view) {
+            preloadMap(app, app.viewMap);
         }
     }
     // Original Style Fonts, and the HD Nox-style fonts with the HD images.
@@ -578,7 +698,6 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
     } else if (!e.bloom) {
         app.bloom.reset();
     }
-    app.light.setPerPixel(e.perPixelLight ? app.shaders->light() : nullptr, app.white);
     fxdraw::smooth() = e.smoothEffects
                            ? fxdraw::Smooth{app.white, app.shaders->disc(), app.shaders->rect(), app.shaders->glow(),
                                             app.shaders->puff(), app.shaders->glowLine()}
@@ -629,9 +748,9 @@ void applyTextCodepage(App& app)
     }
 }
 
-/// noxcore.cfg's Language line set to app.language, the file's other lines as they are (not the
-/// whole file rewritten: this run's command line switches aren't settings).
-static void rememberLanguage(const App& app)
+/// noxcore.cfg's `name` line set to `value`, the file's other lines as they are (not the whole file
+/// rewritten: this run's command line switches aren't settings).
+void rememberSetting(const App& app, std::string_view name, const std::string& value)
 {
     const fs::path file = backend::settingsDirectory(app.gameDir) / "noxcore.cfg";
     std::string kept;
@@ -639,19 +758,14 @@ static void rememberLanguage(const App& app)
         std::string line;
         while (std::getline(in, line)) {
             const auto eq = line.find('=');
-            if (eq != std::string::npos && nox::util::trim(std::string_view(line).substr(0, eq)) == "Language") {
+            if (eq != std::string::npos && nox::util::trim(std::string_view(line).substr(0, eq)) == name) {
                 continue;
             }
             kept += line + "\n";
         }
     }
-    std::ofstream out(file, std::ios::trunc);
-    out << kept << "Language = " << app.language << "\n";
-    if (out) {
-        SDL_Log("noxcore.cfg: Language = %s (the system's)", app.language.c_str());
-    } else {
-        SDL_Log("noxcore.cfg: couldn't write Language = %s", app.language.c_str());
-    }
+    const bool written = writeText(file, kept + std::string(name) + " = " + value + "\n");
+    SDL_Log("noxcore.cfg: %s%s = %s", written ? "" : "couldn't write ", std::string(name).c_str(), value.c_str());
 }
 
 /// NoX Core's own text's language, once at start after applyTextCodepage (language_pick.hpp):
@@ -672,7 +786,7 @@ void applyLanguage(App& app)
     // noxcore.cfg's Language: never overruled here.
     if ((app.language.empty() || app.language == "auto") && nox::l10n::language() == "zh") {
         app.language = "zh";
-        rememberLanguage(app);
+        rememberSetting(app, "Language", app.language); // (the system's)
     }
     applyFonts(app); // (noxcpp: the Han faces' place follows the language)
 }
@@ -681,12 +795,7 @@ void applyLanguage(App& app)
 void openOptions(App& app)
 {
     if (app.options && app.input) {
-        OptionsWindow::SoundOn sound{true, true, true};
-        if (app.audio) {
-            const auto s = app.audio->switches();
-            sound = {s.effects, s.dialog, s.music};
-        }
-        app.options->open(app.input->config(), app.live != nullptr, currentExtras(app), sound);
+        app.options->open(app.input->config(), app.live != nullptr, currentExtras(app), app.soundOn);
     }
 }
 

@@ -265,7 +265,7 @@ void MapEditor::renderMap()
         const std::uint32_t frame = static_cast<std::uint32_t>(SDL_GetTicks() * 30 / 1000);
         view_->setTime(static_cast<double>(SDL_GetTicks()) * 30 / 1000);
         LightMap* light = nullptr;
-        if (settings_.layers.lighting) {
+        if (settings_.layers.lighting && settings_.layers.view == 0) {
             std::vector<LightSource> lights;
             for (const auto& ml : view_->lights()) {
                 if (ml.enabled) {
@@ -276,21 +276,27 @@ void MapEditor::renderMap()
             light = &light_;
         }
         updatePendingView(); // (a session's edits not yet published: greyed, as the Pending changes setting says)
-        view_->drawFloor(ctx_.renderer, camera_, *ctx_.sprites, light);
         // Walls opaque unless the layer asks for the game's see-through front walls.
         view_->setTranslucentFrontWalls(settings_.layers.seeThroughWalls);
         auto ghosts = objects_->ghosts(); // (what the object tool would place, translucent)
         // A session's players and creatures as the game draws them, sorted with the map's objects.
         auto live = liveSprites();
         ghosts.insert(ghosts.end(), std::make_move_iterator(live.begin()), std::make_move_iterator(live.end()));
-        view_->drawScene(ctx_.renderer, camera_, *ctx_.sprites, ghosts, nullptr, light);
+        if (settings_.layers.view == 1) {
+            drawSimpleMap(ghosts);
+        } else {
+            // The scene sorted first: the floor's decals go into the floor, lit with it.
+            view_->sortScene(camera_, *ctx_.sprites, ghosts);
+            view_->drawFloor(ctx_.renderer, camera_, *ctx_.sprites, light);
+            view_->drawScene(ctx_.renderer, camera_, *ctx_.sprites, ghosts, nullptr, light);
+        }
         // Over everything, faint: what a tree, a wall or a roof in front hides of them still shows
         // through (the scene's sort above draws them where they are, as the game does; the editor
         // looks over the whole map, and a player behind a canopy would be lost).
         for (const auto& o : liveOver_) {
             const Sprite* s = o.colours ? ctx_.sprites->tinted(o.image, *o.colours) : ctx_.sprites->get(o.image);
             if (!s) continue;
-            const SDL_FRect dst = camera_.toScreen(o.x + s->offsetX, o.y + s->offsetY, s->width, s->height);
+            const SDL_FRect dst = camera_.frameToScreen(o.x, o.y, s->offsetX, s->offsetY, s->width, s->height);
             const SDL_FRect src{0, 0, s->imageWidth(), s->rect.h};
             s->scale = s->hd ? SDL_SCALEMODE_LINEAR : camera_.artScaleMode();
             SDL_SetTextureColorMod(s->texture, 255, 255, 255);
@@ -694,6 +700,25 @@ void MapEditor::drawOverlays(ImDrawList* dl, const ImVec2& origin, const ImVec2&
         const ImU32 c = col(255, 255, 255, 26);
         for (float k = std::floor((x0 + y0 - 24) / step) * step + 24; k <= x1 + y1; k += step) dl->AddLine(S(k - y0, y0), S(k - y1, y1), c);
         for (float k = std::floor((x0 - y1) / step) * step; k <= x1 - y0; k += step) dl->AddLine(S(k + y0, y0), S(k + y1, y1), c);
+    }
+
+    // The map's limit: past it nothing can be placed. (Outlined, what lies beyond tinted.)
+    {
+        const float end = me::kWorldSize;
+        const ImU32 beyond = col(120, 40, 30, 60), line = col(255, 120, 90, 200);
+        const auto shade = [&](float ax, float ay, float bx, float by) {
+            ax = std::max(ax, x0), ay = std::max(ay, y0), bx = std::min(bx, x1), by = std::min(by, y1);
+            if (ax < bx && ay < by) dl->AddRectFilled(S(ax, ay), S(bx, by), beyond);
+        };
+        shade(x0, y0, x1, 0);
+        shade(x0, end, x1, y1);
+        shade(x0, 0, 0, end);
+        shade(end, 0, x1, end);
+        dl->AddRect(S(0, 0), S(end, end), line, 0, 0, 2.0f);
+    }
+
+    if (L.view == 1) {
+        drawSimpleObjects(dl, origin, size);
     }
 
     // Schematic: walls as flat cells by kind, objects as discs (the old editor's wireframe view).

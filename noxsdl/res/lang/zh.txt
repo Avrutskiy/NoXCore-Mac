@@ -672,6 +672,7 @@ menuicon_add = 只有带 MENUICON 的类型才会保存在存档中：无法添�
 menuicon_remove = 只有带 MENUICON 的类型才会保存在存档中：无法移除。
 monster_not_type = monster.patch：{name}不是 thing.bin 中的类型：已拒绝（原版游戏会因此丢失所有怪物）
 new_left_out = thing.patch：NEW {name}：{why}（已略去）
+no_copy = 无法保留 {file} 的副本
 no_draw = 包不会改动 DRAW（动画数据）。
 no_like_type = 没有可仿照的类型{name}
 no_like_type_sentence = 没有可仿照的类型{name}。
@@ -1392,6 +1393,10 @@ label = 重排 extent
 help = 返回主菜单（会询问未保存的更改）。若你正在主持会话，会为所有人结束会话（会先询问）；若在他人的会话中，则切回其游戏画面。
 label = 关闭编辑器
 
+[editor.cmd.file.move_to_maps]
+help = 您自己文件夹中的地图已完成：将其保存到 Nox 地图文件夹，并从您的文件夹中移除。
+label = 移至 Nox 地图...
+
 [editor.cmd.file.new]
 help = 新地图：设置铺设地板的面积、基础地板和游戏类型。
 label = 新建地图...
@@ -1405,11 +1410,11 @@ help = 打开自动保存写入的最近一份恢复副本（以新名称保存�
 label = 打开自动保存...
 
 [editor.cmd.file.save]
-help = 将地图（.map、.nxz 及编辑器的 .nxe）保存到地图文件夹。
+help = 将地图（.map、.nxz 及编辑器的 .nxe）保存到其所在文件夹。
 label = 保存
 
 [editor.cmd.file.save_as]
-help = 以新名称保存。不能使用原版地图的名称。
+help = 以新名称保存，或保存到其他文件夹。不能使用原版地图的名称。
 label = 另存为...
 
 [editor.cmd.file.validate]
@@ -1740,6 +1745,10 @@ label = 示意图叠加层
 [editor.cmd.view.see_through_walls]
 label = 透视视图中心附近的墙
 
+[editor.cmd.view.simple]
+help = 在地图美术画面和平面图形之间切换。
+label = 简易视图
+
 [editor.cmd.view.special_walls]
 help = 秘密墙显示为蓝色，可破坏墙为红色，窗户为青色。
 label = 特殊墙着色
@@ -1996,6 +2005,12 @@ title = 结束会话？
 [editor.dialog.error]
 title = 问题##err
 
+[editor.dialog.move]
+exists = 已有同名地图：移动会将其替换。
+move = 移动
+question = 将 {name} 保存到 {maps} 并从 {folder} 中移除？
+title = 移至 Nox 地图
+
 [editor.dialog.new_map]
 base_floor = 基础地板
 cells = {n} x {n} 格
@@ -2010,14 +2025,20 @@ player_start_help = 多人地图至少需要一个 PlayerStart。
 title = 新建地图
 
 [editor.dialog.open_map]
+add_folder_help = 添加您自己的文件夹：制作中的地图可以放在那里，不会出现在游戏的地图列表中，直到您将其移至 Nox 地图文件夹。
 empty = 此文件夹中没有地图。
 filter_maps = Nox 地图
+nox_maps = Nox 地图
+remove_folder = 移除
+remove_folder_help = 将此文件夹从列表中移除。其中的地图保留在原处。
 search_hint = 搜索地图
 stock_note = （原版：将以新名称保存）
 title = 打开地图
 
 [editor.dialog.save_as]
+add_folder = 添加文件夹...
 exists = 已存在同名地图：保存将替换它。
+folder = 文件夹
 into = 保存到 {folder}
 map_name = 地图名称
 own_name_bad = “{name}”不能以原名保存：{why}。
@@ -2245,6 +2266,9 @@ special_walls = 特殊墙着色
 special_walls_help = 在绘制的地图上，秘密墙显示为蓝色，可破坏墙为红色，窗户为青色。
 triggers = 触发器和压力板范围框
 triggers_help = 触发器和压力板的区域（按其尺寸，旋转 45 度），以各自的颜色显示。
+view_help = 简易视图用平面图形代替美术画面：地板及其边缘用纯色，墙壁用沿其走向的线条（秘密墙蓝色、可破坏墙红色、窗户青色），物体用带名称的圆圈。
+view_normal = 视图：普通
+view_simple = 视图：简易
 walls = 墙
 waypoints = 路径点
 
@@ -3156,12 +3180,12 @@ help = 它的音效组（soundset.bin）。
 label = 语音
 
 [editor.prop.door.current]
-help = 门当前的转角（0..31）；门关闭时等于关闭方向。
+help = 门板当前所在的方向（0..31，8 为四分之一圈）：关闭的门等于关闭方向，其他数值则让门开着摆放。游戏会一直保持这样，直到有东西推动这扇门；松开后，门会转回并关上（禁用的门除外，它停在被留下的位置；上锁的门推不动）。被推动时，门最多从关闭方向向任一侧转动 12。请在“悬挂方向”之后设置它，因为“悬挂方向”会同时设置两者。
 label = 当前转角
 
 [editor.prop.door.direction]
 half = 16（半圈）
-help = 门关闭时的悬挂方向（0..31，8 为四分之一圈：所有原版门都使用 0、8、16 或 24）。同时设置关闭方向和当前转角。
+help = 门关闭时的悬挂方向：0..31，8 为四分之一圈。按钮是四个四分之一圈，即门能关住门洞的方向；其他数值会让门斜着挂。被推动时，门最多向任一侧转动 12，然后转回原处。同时设置关闭方向和当前转角。
 label = 悬挂方向
 quarter = 8（四分之一圈）
 three_quarters = 24（四分之三圈）
@@ -3436,7 +3460,7 @@ outfit_help = 属于重生装束（在探险的商店中售价为 1）。
 effectiveness = 效能
 enchantment1 = 附魔 1
 enchantment2 = 附魔 2
-help = modifier.bin 中可用于此物品的修饰（其 ALLOWED_WEAPONS / ALLOWED_ARMOR）；空：无。
+help = modifier.bin 中的修饰：列表中是游戏在此栏位对此物品实际生效的修饰（效果或颜色）；空：无。
 material = 材质
 
 [editor.prop.item.most]
@@ -3813,6 +3837,8 @@ advanced_help = 含义部分已知的字段，或游戏保持的运行状态（�
 browse_strings_help = 浏览游戏的字符串（nox.csf）。
 degrees = 度
 dial_help = 拖动指针（5 度一档；按住 Ctrl：自由）。0 指向东，四分之一圈指向南（世界的 y 向下增长）。
+door_dial_help = 拖动门板旋转：吸附到 8 个方向（每 4 一档）；按住 Ctrl：32 个方向任选。
+door_turn_help = 32 个方向中的任意一个（Ctrl+单击可输入数值）。
 drop_item = 将物品拖放到此处
 enum_value = 值{n}
 filter_hint = 筛选
@@ -3824,6 +3850,8 @@ map_name_help = 或输入地图名称（须在 maps 文件夹中；游戏的缓�
 mixed = （混合）
 mixed_help = （所选物体在此处不同。）
 mixed_types = （混合类型：选择后会全部更改）
+mods_show_all = 显示全部修饰
+mods_show_all_help = 每个栏位的列表显示所有修饰。灰色：在此栏位对此物品无效（仍可选择；游戏会载入它，但它在这里不起作用）。不勾选时，列表只显示有效的修饰。
 n_objects = {n}个物体
 no_extent = 没有物体的 extent 为{n}
 no_match = 没有匹配“{filter}”的内容
@@ -4008,6 +4036,7 @@ handler_undefined = {where}指定了函数{name}，但脚本中没有定义它
 handler_undefined_more = {where}指定了函数{name}，但脚本中没有定义它（另有{n}个处理程序）
 object_vars_banner = 脚本使用了对象变量，这是 NoX Core 独有的功能：原版游戏遇到它会崩溃，使用它的地图需要 NoX Core 服务器。编辑器设置中已关闭此功能，因此编译器拒绝它们（见“问题”）。
 read_only_memory_tricks = 此地图的脚本使用了原版游戏的内存技巧，NoX Core 不会运行它们（它调用了内置函数 {id}）。源码以只读方式显示，地图的脚本保持原样。
+read_only_no_source = 无法从此地图的脚本生成源码：其代码以只读注释形式显示，地图保留其已编译的脚本。
 read_only_object_vars = 此地图的脚本使用了对象变量，这是 NoX Core 独有的功能：原版游戏遇到它会崩溃，此地图需要 NoX Core 服务器。编辑器设置中已关闭此功能，因此源码以只读方式显示，地图的脚本保持原样。打开“允许 NoX Core 独有的脚本功能（对象变量）”即可编辑和编译。
 unreadable = 无法读取地图的脚本：{error}
 
@@ -4103,6 +4132,7 @@ errors[other] = {n}个错误，{warnings}个警告
 focus_game = 聚焦游戏
 goto_function = 转到函数...
 held = {name}正在编辑脚本：在其暂停前为只读。
+inexact = 不完全一致：在你编辑源码之前，地图会保留其已编译的脚本
 not_compiled = 尚未编译
 play = 试玩
 playing = 游玩中
@@ -4199,6 +4229,7 @@ init_type = 无法用{other}初始化{type}类型的{name}
 internal_check = 内部错误：生成的代码未通过检查：{why}
 label_twice = 标签{label}被定义了两次
 label_unused = 标签{label}从未被使用
+load_as_variable = {name}需要一个不是数组的变量
 local_unread = {function}中的局部变量{name}从未被读取
 many_strings = {n}个字符串常量使游戏的 1024 个字符串所剩无几，难以容纳运行时创建的字符串
 must_return = 函数{name}必须返回{type}
@@ -4737,6 +4768,8 @@ held_other = 正被另一位编辑者编辑
 layout_loaded = 布局 {name}
 layout_saved = 布局已保存为 {name}
 layout_unreadable = 无法读取布局 {name}
+moved = 已将 {name} 移至 Nox 地图文件夹
+moved_left = 已将 {name} 移至 Nox 地图文件夹。部分文件仍在 {folder} 中。
 new_map = 新地图
 new_map_floor = 已新建地图（{n} x {n} 格地板）
 new_map_no_floor = 已新建地图（无地板）
@@ -4893,15 +4926,23 @@ none = （无）
 add = 添加
 add_help = 单击图块：下方的边缘叠加到其现有边缘之上。
 auto = 自动
-auto_help = 单击或拖动：图块重新获得自动边缘（使用地板工具的边缘选项）。
+auto_floor = 混合的地板（无：覆盖方图块自己的地板）：
+auto_help = 单击或拖动：使用下方边缘组的边缘，向外覆盖相邻图块，或覆盖到被点击的图块上；形状和方向自动选择（空洞不参与覆盖；开启地板工具的“墙阻隔”时不跨墙覆盖）。
 custom_count = {n} 块手动编辑的图块
 direction = 方向（{n} 种形状，{rows}x{cols}）：
+filters_help = 这也是地板工具的设置：在这里选的地板，那里也会选中。
 floor = 混合的地板：
 forget = 忘记它们
+from_rules = 按边缘规则
+from_rules_help = 改为按边缘规则自动处理：由地板优先级决定哪种地板覆盖，每对地板使用原版地图中的边缘（使用地板工具的边缘选项）。不使用“向外”或“覆盖到点击的图块”的选择，以及下方的边缘组和地板。
 heading = 边缘
 mark_custom = 标记手动编辑的图块
 mark_custom_help = 你手动更改过边缘的图块不受画笔自动边缘的影响（保存在地图的 .nxe 中）。
 mouse_hint = 右键移除最后一条边缘（Shift：该组的全部边缘）；Alt+单击拾取一条。
+onto = 覆盖到点击的图块
+onto_help = 旧编辑器的自动边缘：每个不同地板的相邻图块都覆盖到被点击的图块上。
+outward = 向外
+outward_help = 被点击图块的地板覆盖每个不同地板的相邻图块。
 remove = 移除
 remove_help = 单击图块：移除其最后一条边缘（Shift：下方该组的所有边缘）。
 set = 边缘组：
@@ -5089,7 +5130,7 @@ breakable = 可破坏
 draw = 绘制
 draw_help = 拖动以绘制墙；每面墙根据相邻墙确定朝向（自动朝向）。Shift：智能绘制。
 edges = 在墙处重新计算地板边缘
-edges_help = 放置或移除墙时，重新计算墙所接触的地板图块的自动边缘（墙阻隔：边缘不会越过墙覆盖）。手动编辑的图块保持不变。
+edges_help = 放置或移除墙时，按边缘规则重做跨越这些墙的地板边缘（墙阻隔：边缘不会越过墙覆盖），仅限两侧图块只有规则生成的边缘之处。以其他方式做出的边缘（原版地图的边缘、手动编辑的图块）保持不变。
 erase = 擦除
 erase_help = 拖动以移除墙；相邻的墙会重新调整朝向。
 facing = 朝向
@@ -5767,6 +5808,7 @@ slain = 击杀 {n}
 stage = 第 {n} 阶段
 
 [options]
+ambient_light = 环境光 {percent}%
 controller = 手柄
 interface_size = HUD x{size}
 language = 语言
@@ -5782,8 +5824,14 @@ windowed = 窗口化
 
 [options.label]
 display = 显示
+lighting = 光照
 smoothing = 平滑
 weather = 天气效果
+
+[options.lighting]
+grid = 网格
+pixel = 逐像素光照
+shadows = 动态阴影
 
 [options.smoothing]
 match_server = 跟随服务器
@@ -5792,28 +5840,37 @@ network = 平滑网络
 off = 关
 
 [options.switch]
+auto_ambient = 自动环境光
 bloom = 泛光
+bounced_light = 反射光
 colour_blind = 色盲配色
 exact_maths = 原版精确运算
 frame_rate = 帧率
 hd_images = 使用高清图像
 hd_spell_fx = 高清特效
 kill_feed = 击杀信息
+light_in_air = 空气中的光
 mouse_accel = Windows 鼠标加速
 original_fonts = 原版风格字体
-pixel_light = 逐像素光照
 record_games = 录制游戏
+relief = 立体感
+richer_light = 丰富光照
 smooth_fx = 平滑法术特效
 subtitles = 字幕
+sun_and_moon = 日与月
 update_check = 检查更新
 vsync = 垂直同步
 
 [options.tab]
 general = 常规
+lighting = 光照
 more = 更多
 
 [options.tip]
+ambient_light = 使用动态阴影时，远离灯火处地图自身的光：\n从 20% 到全部。\n+ 调暗：光源、法术和阴影更突出。\n- 调暗：远离光源的东西更难看清。\n- 开启自动环境光或未使用动态阴影时为灰色不可用。
+auto_ambient = 把明亮的地方调暗，有灯火照明之处调得更多，\n昏暗的地方保持不变。代替环境光滑块生效。\n+ 在每张地图上，光、法术和阴影都更醒目。\n- 远离光源的地方更难看清。\n- 未使用动态阴影时为灰色不可用。
 bloom = 明亮的特效和光源周围出现柔和的光晕。\n+ 法术和火焰看起来更明亮。\n- 显卡负担略有增加。
+bounced_light = 光从照到的地面继续散开，绕过拐角，\n并带上地面的颜色。\n- 未使用动态阴影时为灰色不可用。
 colour_blind = 队伍颜色（名字、地图标记、旗帜和\n队伍生物头顶的圆点）以及地图上的友方和\n敌方圆点，改用红绿色盲和\n蓝黄色盲也能分辨的颜色。\n只影响你的屏幕：其他玩家看到他们自己的颜色。
 display = 游戏的显示方式：窗口、以无边框窗口\n填满屏幕，或全屏。
 display_fullscreen = 全屏：屏幕由游戏独占，使用你桌面的\n分辨率和刷新率。\n+ 延迟最低。\n- Alt+Tab 会切换屏幕的显示模式。
@@ -5826,11 +5883,17 @@ hd_spell_fx = 用重新绘制的法术代替原版的精灵图：\n毒云呈现�
 interface_size = 放大游戏的 HUD 和窗口（状态条、物品栏、\n法术书、商店和对话框），以原版最小画面\n仍能放进你的窗口为限，不会被裁掉。\n菜单已经填满窗口。
 kill_feed = 谁用什么杀死了谁，像原版一样在屏幕顶部\n居中显示几秒钟。\n关闭：只在控制台中显示。
 language = NoX Core 和游戏文本的语言，\n下次启动时生效。
+light_in_air = 低处的薄雾和飘浮的灰尘，\n在被光照到的地方可见。\n- 未使用动态阴影时为灰色不可用。
+lighting = 光源照亮世界的方式：按原版的粗网格、\n逐像素，或带阴影的逐像素。\n- 没有 GPU 渲染器时为灰色不可用。
+lighting_grid = 网格：原版的光照，按稀疏的网格点计算。\n- 光的边缘呈块状。
+lighting_pixel = 逐像素光照：光源照亮每个像素。\n+ 光照平滑，没有块状边缘。
+lighting_shadows = 动态阴影：逐像素光照，但墙和门会挡住光，\n物体和生物会投下阴影。\n+ 阴影随光源和生物的移动而转动、伸长。\n- 有些地方比原版更暗。\n- 显卡负担增加。
 mouse_accel = 对鼠标的原始移动应用 Windows 的指针速度和加速\n（提高指针精确度）。\n关闭：只使用原始移动，每个计数对应一个游戏像素，\n与原版的读取方式相同（鼠标 x1.00 时）。
 mouse_speed = 光标移动的速度：x0.25 到 x3。在 x1.00 时，鼠标每个计数\n让光标在游戏画面上移动一个像素，\n与原版相同。游戏获得焦点时，光标会\n留在窗口内，与原版相同。
 original_fonts = 用 Nox 风格的字体显示游戏文本：原版的字形，\n开启“使用高清图像”时平滑绘制。\n关闭：使用书籍字体 Caudex，缺少的字符由 Noto Sans 补充。
-pixel_light = 光照逐像素平滑着色。\n+ 光照平滑，没有块状边缘。\n- 关闭：使用原版较粗的光照网格。
 record_games = 把你玩的每局游戏（单人、主持或加入的）\n录制为录像，可在“多人”>“录像”中重看。\n录像文件夹保留最近 20 个；在那里标记“保留”\n（或在游戏中按 F8）即可永久保留。\n录像显示游戏发送给你的内容：包括聊天。
+relief = 生物、物品、墙壁和地面按每个光源所在的方向\n逐像素照亮。\n- 未使用动态阴影时为灰色不可用。
+richer_light = 火焰温暖，阴影偏冷，强光比原图更亮，\n物品和墙壁与地面相接处有柔和的阴影。\n- 未使用动态阴影时为灰色不可用。
 smooth_fx = 火花、射线、光晕、线条和点在你的屏幕分辨率下\n平滑绘制，烟雾爆炸呈现为柔和的尘雾。\n+ 火花、射线和光晕更清晰。\n- 关闭：使用原版的像素形状。\n毒云和力场属于“高清特效”\n（在“更多”页）。
 smoothing = 服务器每秒 30 次更新之间的移动如何绘制。\n关闭：按服务器每秒 30 步绘制，帧率为你的帧率。\n平滑移动：每一步分摊到两次更新之间的各帧。\n平滑网络：所有内容都在更新之间插值绘制（增加延迟）。\n跟随服务器：跟随服务器更新；单人游戏中通常为 60 FPS。
 smoothing_match_server = 跟随服务器：单人游戏中通常锁定为 60 FPS。\n不插值。服务器更新到达时绘制，\n包括额外的移动更新（每秒 30-120 次）。\n菜单使用其正常帧率。
@@ -5838,12 +5901,14 @@ smoothing_movement = 平滑移动：服务器移动某物时，它会在一次�
 smoothing_network = 平滑网络：你看到的一切都在服务器的\n两次更新之间平滑绘制。\n+ 画面最平滑：最适合角色扮演、视频录制\n  和娱乐服务器。\n- 所有内容约延迟 50 ms 显示（随你的\n连接调整），再加上你的网络延迟：攻击移动目标时要提前预判。
 smoothing_off = 关闭：一切都绘制在服务器最后给出的位置，\n按服务器每秒 30 步，不增加任何延迟。\n- 高于 30 FPS 时步进可能显得不均匀。
 subtitles = 剧情台词说出时显示在屏幕底部，\n前提是没有对话框或聊天气泡\n已经显示它们。使用你的语言。
+sun_and_moon = 在户外，地图自身的光像太阳或月亮一样\n从一侧照来：长长的影子，还有云影。\n- 未使用动态阴影时为灰色不可用。
 tab_general = 日常设置。
+tab_lighting = 游戏光源的照明方式，以及动态阴影可以增添的效果，\n每种效果都有自己的开关。
 tab_more = 很少更改的设置：视线的柔和边缘、\n物体淡出、HUD、帧率计数器、高清特效、\n你主持的游戏的原版精确运算、\n天气效果、原版风格字体，以及\n辅助功能：色盲配色、字幕\n以及界面和文字大小。
 text_size = 放大世界上方的文字：名字和聊天气泡、\n中间的消息、击杀信息、控制台、\n工具提示和字幕。窗口自身的文字\n随界面大小一起放大。
 update_check = 启动时向 NoX Core 网站询问是否有新版本\n（或更新的高清图像），并提供更新。\n除非你同意，否则不会下载任何内容。\n- 在没有正式版 updateloc.txt 的构建中显示为灰色。
 vsync = 每帧等待屏幕刷新。\n+ 没有画面撕裂。\n- 最多增加一次刷新的延迟。\n关闭：电脑能绘制多少帧就绘制多少帧。
-weather = 模组的游戏开启的雨、雪、风暴和风，\n绘制在世界之上（它们从不改变游戏）。\n- 没有 GPU 渲染器时为灰色不可用。
+weather = 模组的游戏开启的雨、雪、风暴、雾和风，\n绘制在世界之上（它们从不改变游戏）。\n- 没有 GPU 渲染器时为灰色不可用。
 weather_off = 关闭：不绘制天气。
 weather_on = 开启：按模组设置显示天气，风暴中\n有闪电闪光。
 weather_reduced = 减弱：雨滴和雪花更少，闪电柔和、\n不闪烁。\n+ 对低端显卡和眼睛更友好。
@@ -5967,6 +6032,18 @@ no_router = 未找到 UPnP 路由器
 not_connected = UPnP 路由器未连接
 refused = 路由器拒绝了映射（{why}）
 
+[shadow_setup]
+again = 高清图像包或游戏的图像已有变化。要重新找出画在图像里的阴影吗？\n\n这可能需要一些时间。
+cancel = 取消
+failed = 未能找出画在图像里的阴影：{why}\n\n图像将保留这些阴影。
+first = 游戏的图像里已经画有阴影。要改为绘制真实的阴影，NoX Core 需要先找出它们。\n\n只需进行一次，可能需要一些时间。
+not_now = 暂不
+ok = 确定
+start = 开始
+title = 动态阴影
+working_game = 正在查找画在游戏图像里的阴影，以便改为绘制动态阴影。\n\n可能需要一分钟。已完成 {percent}%。
+working_hd = 正在查找画在高清图像包图像里的阴影，以便改为绘制动态阴影。\n\n可能需要一分钟。已完成 {percent}%。
+
 [update]
 checking = 正在检查更新
 download = 下载
@@ -5988,3 +6065,7 @@ title = 更新
 title_available = 有可用更新
 title_hd = 高清图像
 unpacking = 正在解包 {name}：{done} MB
+
+[whatsnew]
+patch_notes = 更新日志
+title = 更新内容

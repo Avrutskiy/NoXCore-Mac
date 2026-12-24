@@ -391,6 +391,7 @@ void Server::takeOptions(World* old)
     world_.soundLimit = options_.frameSounds;
     world_.playerAnimations = &playerAnimations_;
     world_.gameplayFlags = old ? old->gameplayFlags : options_.gameplayFlags;
+    world_.consoleTeams = old && old->consoleTeams;
     world_.lessonLimits = old ? old->lessonLimits : options_.lessonLimits;
     world_.timeLimits = old ? old->timeLimits : options_.timeLimits;
     world_.serverOptions = old ? old->serverOptions : options_.serverOptions;
@@ -778,9 +779,7 @@ void Server::creaturesFollowExit()
                 owned.push_back(&o);
             }
         }
-        std::ranges::sort(owned, [](const ServerObject* a, const ServerObject* b) {
-            return a->ownedOrder != b->ownedOrder ? a->ownedOrder > b->ownedOrder : a->extent > b->extent;
-        });
+        std::ranges::sort(owned, newestOwnedFirst);
         for (ServerObject* o : owned) {
             const auto [x, y] = clearPointNear(world_, rng_, p.x, p.y, 50.0f);
             setPosition(world_, *o, x, y, clock_.frame());
@@ -1245,6 +1244,7 @@ void Server::updateWorld(std::uint32_t now)
     world_.stepSecretWalls();
     // What decays goes, the units update's end.
     for (ServerObject* o : decayed) {
+        o->xStatus |= ServerObject::kXStatusFades; // (the exe's decay sets it as it deletes)
         o->pendingDelete = true;
     }
     decayed.clear();
@@ -1436,8 +1436,8 @@ void Server::tickEnd()
             }
             if (world_.network() && !(world_.gameFlags & GameFlag::Chat) && !options_.noMapStartInvulnerable) {
                 for (auto& [extent, o] : world_.objects()) {
-                    // (not the host's own, slot 0x1F: its index isn't 0x1F)
-                    if (o.player && o.player->index != 0x1F && !(o.player->statusFlags & 1u)) {
+                    // (not the host's own, the exe's player 0x1F: isHostsOwn)
+                    if (o.player && !isHostsOwn(world_, o) && !(o.player->statusFlags & 1u)) {
                         enchant(world_, o, Enchant::Invulnerable, 0, 5);
                     }
                 }

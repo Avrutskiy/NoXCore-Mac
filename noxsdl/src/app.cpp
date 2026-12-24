@@ -47,6 +47,20 @@ void intoGameArea(const App& app, float& x, float& y)
                        pointermap::Area{app.gameArea.x, app.gameArea.y, app.gameArea.w, app.gameArea.h}, app.letterboxed);
 }
 
+/// An event with its mouse point there, for what's drawn in the game's area.
+SDL_Event eventInGameArea(const App& app, const SDL_Event& event)
+{
+    SDL_Event e = event;
+    if (mapsPointer(app)) {
+        if (e.type == SDL_EVENT_MOUSE_MOTION) {
+            intoGameArea(app, e.motion.x, e.motion.y);
+        } else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+            intoGameArea(app, e.button.x, e.button.y);
+        }
+    }
+    return e;
+}
+
 /// The mouse in window pixels (or --mouse's point).
 SDL_FPoint mousePos(const App& app)
 {
@@ -103,8 +117,7 @@ std::optional<std::string> tableText(const App& app, std::string_view id)
 /// A thing type's network id (its THNG index + 1); 0 for a name thing.bin doesn't have.
 std::uint16_t typeIdOf(const nox::things::ThingDb& things, std::string_view name)
 {
-    const auto* t = things.findThing(name);
-    return t ? static_cast<std::uint16_t>(t - things.things.data() + 1) : 0;
+    return things.typeId(name);
 }
 
 /// A line the server sent as a string-table id (chat flag 8, MSG_INFORM's ids), which noxcore
@@ -204,11 +217,14 @@ bool ownDeadFlag(App& app)
 }
 
 /// The Escape menu or a window it opens over the game (Options, the key bindings) is up.
-bool menuWindowUp(const App& app)
+bool gameMenuUp(const App& app)
 {
     return (app.quitMenu && app.quitMenu->isOpen()) || (app.options && app.options->isOpen()) ||
            (app.inputConfig && app.inputConfig->isOpen()) || (app.controllerWindow && app.controllerWindow->isOpen());
 }
+
+/// One of those, or the box dynamic shadows ask in (with the input its own).
+bool menuWindowUp(const App& app) { return gameMenuUp(app) || shadowSetupHasInput(app); }
 
 /// A world on the view: a game's once it's in (not over a map's load), or the map viewer's.
 bool inWorld(const App& app)

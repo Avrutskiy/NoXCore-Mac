@@ -1477,6 +1477,15 @@ differences from the original are in [vanilla_deviations.md](vanilla_deviations.
 - **Ours:** nothing is sent without a host player; the map's still set not drawn. Not
   reproduced.
 
+### OB-449: StartupScreen with no host player reads through NULL
+- **Where:** the script's StartupScreen walks the player units for player 0x1F and, finding none,
+  passes NULL on to the journal's removal of the startup entries (and then to the walk of its
+  inventory for keys), which reads the unit's player record through it.
+- **Effect:** only on a server with no local player (no player 0x1F) running a map whose script
+  calls StartupScreen (a solo map's MapInitialize): the server crashes.
+- **Ours:** nothing is removed and no key taken without a host player; the chapter screen still
+  runs (`script_builtins_screen.cpp`, StartupScreen). Not reproduced.
+
 ### OB-144: WideScreen's windows remembered by the last call only
 - **Where:** the windows' hide / show routine: (1) stores what was open (book, inventory, server
   options, map) and hides them; (0) shows what's stored again, and never clears it.
@@ -1554,7 +1563,8 @@ differences from the original are in [vanilla_deviations.md](vanilla_deviations.
   window procedure, which takes everything), onto a dead game. From the in-game menu Save still
   works (and shuts it).
 - **Ours:** Cancel (Quit) is always on, Load only with a saved game (cinematics.cpp fillLoadMenu,
-  menu_rules.hpp loadMenuButtons).
+  menu_rules.hpp loadMenuButtons). Escape shuts the in-game menu as the game's does, but does
+  nothing over a death screen or a briefing, where it would leave the same dead game.
 - **Fixed** 2026-11-04 by the owner's decision (VD-64).
 
 ### OB-149: AutoSave stays off for the rest of the game
@@ -1878,6 +1888,55 @@ differences from the original are in [vanilla_deviations.md](vanilla_deviations.
   depend on this trick don't run in NoX Core: a map whose script calls any such number is refused
   at its load with a notice (vanilla_deviations.md, VD-78).
 
+### OB-446: A worn enchantment's DEFENDEFFECT works on the blow's damage as if it were a float
+- **Where:** DefaultDamage, for a player or an NPC (a monster of subclass 0x10), hands each worn
+  thing's two enchantment slots' DEFENDEFFECT a pointer to the blow's damage, an int, where every
+  defend function takes a pointer to a float (armour's value, a thing's wear). The multipliers
+  read its bits as a float, scale that and store a float's bits back; InversionEffect and
+  GripEffect write the int 1 or 0 over it (by their DEFENDCOLLIDEEFFECT number, not their own).
+- **Effect:** none with the shipped modifier.bin: no enchantment has a DEFENDEFFECT. A map that puts
+  an ArmorQuality or Material in an enchantment slot (the game's map loader takes any modifier in
+  any slot, issue #69) makes it act on the blows its wearer takes. Below 8,388,608 the damage's bits
+  are a denormal float, so it comes out as the damage times the multiplier, chopped (100 with
+  ArmorQuality6: 120; with Material7: 79), which reads as if meant; a damage that large or larger,
+  or below 0, is scaled as the unrelated float its bits make. A mod's enchantment with
+  InversionEffect or GripEffect as its DEFENDEFFECT would turn every blow its wearer takes into 1 or
+  0.
+- **Ours:** the same (item_effects.cpp wornDefendEffects, combat.cpp DefaultDamage).
+
+### OB-447: Regeneration divides by zero past 13,500 most health
+- **Where:** RegenerationUpdate heals its holder a point on the frames where the frame number is a
+  multiple of (frames a second x its number) / its holder's most health, a 64-bit unsigned
+  division with no test of a zero result.
+- **Effect:** a holder whose most health is over 30 x the number (the shipped Regeneration1-4:
+  13,500 to 216,000; a third of that in a wizard's robe) makes that a zero, and the frame's
+  remainder by it faults: the game stops. Players' most health stays far below that in the game
+  as shipped; only a map or mod that raises it gets there.
+- **Ours:** no point back while the step is zero (item_effects.cpp updateEffects), no fault.
+
+### OB-450: A map's obelisk, door, elevator, pentagram, spike or plate never shows its enchantments
+- **Where:** the server tells a player what's changed of a map object the client loads itself
+  (IMMOBILE) with SrvNet_SendSpriteState: an obelisk its charge, a door its angle, an elevator or
+  its shaft, a teleport pentagram or a spike its frame, a pressure plate whether it's pressed;
+  only any other kind gets the owed reports (netUpdateObjectSpecial), the enchantments among them.
+- **Effect:** a script's Enchant on one of those kinds puts the enchantment on at the server (an
+  invulnerable obelisk, say), but no client ever hears of it, so none draws it (the invulnerable
+  blink, a protection's orbit). On any other map object (a tombstone, a statue) it shows. Its
+  animation frame, xStatus and height reports are lost the same way.
+- **Ours:** the same (game_host.cpp's spriteState).
+
+### OB-451: A jump drops a push a trigger gave first, for the host but not for a guest who joined mid-map
+- **Where:** a jumping player's update (Plr_UpdateState's jump) sets its force to the jump's each
+  frame, where walking adds to it, and a trigger runs its pressed handler in its own update. The
+  units update walks the updatable list from its head, where each new thing joins. The host's own
+  player (0x1F) is made before the first map is read and a map change keeps every player behind
+  the new map's things, so they all update before it; a guest who joins later goes to the head.
+- **Effect:** a handler that pushes the player who pressed the trigger (`PushObject(other, ...)`)
+  has no effect on a host jumping over it, nor on any player after a map change, but pushes a
+  guest who joined during the map, jumping or not (issue #75's fire orb).
+- **Ours:** the same: the host's own client joins once the map is up and is put behind the list's
+  things (GameHost's join), a guest at the head.
+
 ## Client
 
 ### OB-435: A client reading a map's script trusts its lengths and counts
@@ -2046,6 +2105,37 @@ differences from the original are in [vanilla_deviations.md](vanilla_deviations.
   them (wall and side: a shadow edge) gets the ten lines along the side, a small dark patch at
   the screen's edge where the wall leaves it.
 
+### OB-445: A big image whose position is on the screen's top row isn't drawn
+- **Where:** the drawable sight test (the scene's sort and list draws): a drawable is seen when the
+  line from the eye to its position crosses none of the sight polygon's edges, else, its box
+  partly on the screen, when two points inside the box on its side towards the screen (11 in from
+  the box's top and bottom for an image over 21 tall) are both clear. The polygon's edges run
+  along the screen's sides, so the line to a position on the screen's first row ends on an edge,
+  which counts as crossing it; and for an image drawn mostly below its position (the box stands
+  up from the shape's bottom, a few rows onto the screen), both points lie off the screen and
+  fail too.
+- **Effect:** as the view scrolls, a stone bridge over lava loses a piece (Hardcore Warrior's
+  HW01A, the LavaBridge1 pieces: the deck and a parapet) at one exact camera position, the piece's
+  position on the screen's top row while much of its image is on the screen; a unit
+  either way it's back. GAME.EXE shows it at the same spot.
+- **Ours:** the client also works the sight out over the screen grown by 264 units on every side
+  (client::SightRegion::buildForDrawables, kDrawableMargin: as far as the scene looks for
+  drawables whose images may reach onto the screen), a polygon with no edge along the screen's
+  sides. A point the drawable sight test looks at (the position, or the box's two points) on the
+  screen's edge rows or columns, or past them, goes against that polygon, whose line there meets
+  only the walls and objects really in the way; one strictly inside the screen goes against the
+  screen's own, so the answer there is exactly the game's. The game's rule is otherwise unchanged,
+  for creatures and players too (a monster whose feet are on the top row, its legs on the screen,
+  was dropped the same way); a sight blocker or door standing on the edge rows or past them goes
+  by whether the wider sweep reached it, one strictly inside by the screen's own sweep (noxsdl
+  SightMap::drawRegion). The floor, the walls, the soft edges and the minimap still go by the
+  screen's own polygon, and an obelisk goes on the minimap (as the pad's aim gathers) only with
+  its box on the screen (vanilla_deviations.md, VD-05).
+- **Fixed** 2026-12-19 by the owner's OK (creatures included at the owner's request). A first fix
+  guessed by where the image is drawn (a few corners of its picture tested from the eye) and could
+  draw something behind a wall at the screen's bottom edge when a corner landed in the light
+  (issue 64); the wider polygon replaced it the same day.
+
 ### OB-436: A door standing on a wall cell turns into the wall on a joining client
 - **Where:** as the server reads each door's map record it marks the wall cell half the door's
   shut leaf reaches as the door's (doorAttachWall, the wall's flag 0x10), and the client's wall
@@ -2153,7 +2243,7 @@ differences from the original are in [vanilla_deviations.md](vanilla_deviations.
   past the view's top edge is lit slanted there; a light set to an all-round cone of 180 degrees
   (or a width of 0) lights nothing.
 - **Ours:** the same filler, quirks kept (`noxsdl/src/light_cone.cpp`); the per-pixel lighting
-  fills the kite exactly (its edges aside).
+  fills the kite itself, its edges as soft as the grid's blend makes them on average.
 
 ### OB-220: A light aimed straight up faces 269 degrees
 - **Where:** colorLightAimAtTarget turns an aiming light toward its target by acos(dx / distance)
@@ -2312,6 +2402,18 @@ differences from the original are in [vanilla_deviations.md](vanilla_deviations.
 - **Ours:** not reproduced; the owner's call. Spellbook works the arrows out from the page it is on
   (`bookpages::forwardShown`, `noxsdl/src/book_pages.hpp`), so the list's first page always has
   its forward arrow.
+
+### OB-448: A sign turned off and on again is never drawn again
+- **Where:** the client's MSG_DISABLE_OBJECT, for a READABLE drawable (the signs), takes its draw
+  function away as well as clearing its enabled flag; MSG_ENABLE_OBJECT sets the flag again but
+  gives the draw function back to nothing, and the drawing lists take no drawable without one (the
+  drawable's draw function is set only when it's made).
+- **Effect:** a sign a map's script turns off vanishes (StaticDraw draws nothing for a READABLE
+  thing that's off anyway), and turned on again it stays invisible on every client that saw it
+  turned off, until its drawable is made again (the map loaded again, or a movable sign out of
+  view and back). No stock map turns a sign off.
+- **Ours:** not reproduced: a sign off isn't drawn, and on again it is (noxsdl's `hiddenWhileOff`,
+  `noxsdl/src/thing_art.hpp`).
 
 ## Menus
 

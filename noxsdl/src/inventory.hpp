@@ -28,7 +28,8 @@
 //              what's carried against what can be). Closing the panel puts both back.
 //   identify   the magnifier in the special column: a click on an item shows what
 //              it is over the doll (identify.wnd): durability, weight, armour value or
-//              damage, enchantments, description; the magnifier again (or the right button)
+//              damage, enchantments, description; a click on a shop's stock shows that item the
+//              same way (identifyStock); the magnifier again (or the right button)
 //              leaves it. The map's square is lit while the map is up.
 //   buffs      under the panel (moving with it, so at the top of the screen while it's shut,
 //              inventoryDrawAllMB): an icon for each enchantment on us (its spell's) and each item power
@@ -44,6 +45,7 @@
 #include "bottle_slots.hpp"
 #include "inventory_grid.hpp"
 #include "inventory_room.hpp"
+#include "inventory_slider.hpp"
 #include "sprite_cache.hpp"
 #include "text.hpp"
 #include "item_names.hpp"
@@ -128,6 +130,8 @@ public:
     /// weapon taken from its cell is dropped out of the inventory, worn or quick-clicked (the exe's
     /// drag start did it at once, a move within the inventory too: OB-156, fixed).
     void setClearSecondary(std::function<void()> clear) { clearSecondary_ = std::move(clear); }
+    /// The map square pressed: the minimap shown or hidden, with its sound (client_toggleMap).
+    void setToggleMap(std::function<void()> toggle) { toggleMap_ = std::move(toggle); }
     /// The drag's cancel (Gui_CancelDragAndDrop's): a thing dragged from a cell put back at its
     /// stack's end; the drag over.
     void cancelDrag();
@@ -152,7 +156,14 @@ public:
     /// A shop's modes that take over a press on a cell: Sell asks what the item fetches
     /// (clientTradeMB), Repair what mending it costs (the mouse handler's mode 6); `pick` gets its net code.
     enum class ShopMode : std::uint8_t { None, Sell, Repair };
-    void setShopMode(ShopMode mode) { shopMode_ = mode; }
+    /// Sell and Repair take the clicks on the cells, so they end identify mode.
+    void setShopMode(ShopMode mode)
+    {
+        shopMode_ = mode;
+        if (mode != ShopMode::None) {
+            stopIdentify();
+        }
+    }
     ShopMode shopMode() const { return shopMode_; }
     void setShopPick(std::function<void(std::uint16_t)> pick) { shopPick_ = std::move(pick); }
     /// Whether a weapon swap is under way (the weapon panel shows no fist meanwhile).
@@ -182,9 +193,11 @@ public:
     bool onSecondaryBox(float x, float y, int w, int h) const;
     /// Leaves identify mode (the right button, or the magnifier again).
     void stopIdentify();
-    /// The cursor identify mode wants at output point (x, y): Identify over the tray,
-    /// the magnifier or the shop's stock, IdentifyNo elsewhere, nullopt over the doll.
-    std::optional<int> identifyCursor(float x, float y, int w, int h) const;
+    /// Identify mode shows an item of the shop's stock, or none (how identifying works).
+    void identifyStock(std::optional<nox::client::TradeItem> item);
+    /// The cursor identify mode wants at output point (x, y): Identify over the tray, the magnifier
+    /// or the shop's stock (`overStock`), IdentifyNo elsewhere, nullopt over the doll.
+    std::optional<int> identifyCursor(float x, float y, int w, int h, bool overStock) const;
     /// How many items share `netCode`'s cell, 1 if it isn't in one.
     int stackSize(std::uint16_t netCode) const;
     /// An item's picture centred on (gx, gy), in its item colours: output pixels / `s`.
@@ -206,6 +219,11 @@ public:
     bool mouseUp(float x, float y, int w, int h, const nox::client::World& world, std::uint32_t nowMs,
                  const std::function<SDL_Point(float, float)>& toWorld, const Actions& actions);
     bool wheel(float x, float y, int w, int h, int dir);
+    /// The mouse moved (output pixels): the scroll bar's knob follows it while held.
+    void mouseMove(float x, float y, int w, int h);
+    /// Whether the scroll bar has the mouse (its knob held, or its track pressed): the release
+    /// comes here wherever it is.
+    bool sliderHeld() const { return slider_.held() || trackPressed_; }
     /// Whether (x, y) is on the panel or the weapon panel.
     bool contains(float x, float y, int w, int h) const;
     /// What's at output pixel (x, y), for its tooltip: an item in a cell or worn on the doll
@@ -252,7 +270,7 @@ public:
     /// view (true off the tray: the journal's page, the panel not fully open).
     bool trayFilledInView() const;
     /// (noxcpp, the pad's) The tray scrolled to show `row` first (pad_panel_nav's trayRefocusRow).
-    void padScrollToRow(int row) { scroll_ = std::clamp(row * kCellSize, 0, kScrollMax); }
+    void padScrollToRow(int row) { setScroll(std::clamp(row * kCellSize, 0, kScrollMax)); }
     /// The tray (or the journal) scrolled a row up (by < 0) or down, as its arrows do.
     void padScroll(int by)
     {
@@ -338,9 +356,18 @@ private:
     std::map<std::uint16_t, std::uint32_t> filed_;
     /// clientSetAltWeapon(0) (the client's secondary weapon none, the server told).
     std::function<void()> clearSecondary_;
+    std::function<void()> toggleMap_;
     int state_ = 0;       ///< 0 closed, 1 opening, 2 open, 3 closing
     int slide_ = -225;    ///< the panel's top
     int scroll_ = 0;      ///< tray scroll in pixels, 0-850
+    InventorySlider slider_;     ///< the scroll bar's knob
+    bool trackPressed_ = false;  ///< pressed on the scroll bar's track off the knob (it acts on release)
+    /// The scroll set (by the arrows, the wheel, the pad, a page change), the knob put to match.
+    void setScroll(int scroll)
+    {
+        scroll_ = scroll;
+        slider_.set(scroll_, scrollMax());
+    }
     std::uint32_t lastFrame_ = 0;
     std::function<void(std::uint32_t)> playSound_;
     void sound(std::uint32_t id) const
@@ -393,6 +420,7 @@ private:
     bool stats_ = false;       ///< the doll shows the stats
     bool identify_ = false;    ///< identify mode (mode 5)
     std::optional<std::uint16_t> identified_; ///< the item identify shows
+    std::optional<nox::client::TradeItem> identifiedStock_; ///< or the shop's (one or the other)
     int trayScroll_ = 0;       ///< the tray's scroll while the journal has the arrows
     int journalScroll_ = 0;
     int journalHeight_ = 0;    ///< the journal's text height (Gui_Journal_UpdateTextHeight), for its scroll range

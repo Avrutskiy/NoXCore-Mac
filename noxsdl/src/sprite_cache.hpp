@@ -22,11 +22,15 @@
 // they're RGBA textures as before.
 #pragma once
 
+#include "game_box.hpp"
 #include "gpu_atlas.hpp"
 #include "image_decoder.hpp"
+#include "in_between.hpp"
+#include "thing_art.hpp"
 
 #include "noxcore/things/thing_db.hpp"
 #include "noxcore/video/image_pack.hpp"
+#include "noxcore/video/shadow_pack.hpp"
 #include "noxcore/video/sprite.hpp"
 #include "noxcore/video/video_bag.hpp"
 
@@ -42,6 +46,7 @@
 #include <string_view>
 #include <optional>
 #include <set>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -63,6 +68,11 @@ struct Sprite {
     float height = 0;
     float offsetX = 0; ///< the image's draw offset from its header (sprites; 0 for tiles)
     float offsetY = 0;
+    /// An HD pack image with a crop of its own: the box of the video.bag image it replaces (the
+    /// pack's source box), which the line a thing sunk into the floor is cut at goes by; it is drawn
+    /// at its own box above, and the sight test's box is that too. Unset: the box above is the
+    /// original's.
+    std::optional<SpriteBox> original;
     /// Set for a sprite the material shader colours as it's drawn (GPU renderer): its pixels
     /// hold the image and its material bytes side by side. Draw it with SpriteCache::render.
     std::optional<MaterialColours> tint;
@@ -95,6 +105,10 @@ struct Sprite {
     SDL_GPUTexture* labelTexture = nullptr;
     SDL_FRect labels{};
 
+    /// The original image's box (`original`, else its own): where a thing sunk into the floor is
+    /// cut (game_box.hpp's sinkLine).
+    SpriteBox gameBox() const { return original.value_or(SpriteBox{offsetX, offsetY, width, height}); }
+
     /// The image's width in its texture: half its place when its material bytes are beside it.
     float imageWidth() const { return tint && !labelTexture ? rect.w / 2 : rect.w; }
 
@@ -116,6 +130,14 @@ struct Sprite {
 /// smaller than its pixels the mip level nearest above the drawn size, with the texture's colour
 /// and alpha modulation and blend mode. Use it (or SpriteCache::render) for every sprite draw.
 void drawSprite(SDL_Renderer* renderer, const Sprite& sprite, const SDL_FRect* src, const SDL_FRect& dst);
+
+/// What a draw of `src` (in the sprite's own pixels) into `dst` takes from which texture, for drawing it otherwise: its
+/// image alone, no material bytes; `whole`: all of the image there.
+struct SpritePart {
+    SDL_Texture* texture = nullptr;
+    SDL_FRect whole{}, from{};
+};
+SpritePart spritePart(SDL_Renderer* renderer, const Sprite& sprite, const SDL_FRect& src, const SDL_FRect& dst);
 
 /// (UI API 6: nox.gameImage) The video.bag index of one of the game's pictures a mod's UI names:
 /// `index` itself (index >= 0), else thing.bin's named image `name`, its still (frame 0 alone) or
@@ -151,6 +173,24 @@ public:
     /// table) times `colour` (one of the blitter's modes), as the
     /// game draws a creature its summon cage points at.
     const Sprite* mono(const nox::things::ImageRef& ref, SDL_Color colour);
+    const Sprite* mono(std::int32_t imageIndex, SDL_Color colour);
+
+    /// The image to draw in place of `imageIndex` with dynamic shadows on: the same picture without the
+    /// shadow painted into it, or the image itself when it has no mask (setShadowMasks). An HD one is
+    /// made by the workers, and is the image itself till it's in. `tinted`: it's drawn with material
+    /// colours (tinted()).
+    std::int32_t withoutShadow(std::int32_t imageIndex, bool tinted);
+    /// Whether the image, the one that's drawn, has a shadow painted into it that withoutShadow can take out.
+    bool hasPaintedShadow(std::int32_t imageIndex);
+    /// The game's own picture for `imageIndex`, never the pack's HD one (nor asked of it), without the
+    /// shadow painted into it; for its outline alone: its colours aren't right (`tinted`: the scene draws it
+    /// with tinted()). Nullptr: there's none.
+    const Sprite* original(std::int32_t imageIndex, bool tinted);
+    /// The halo round an image's blue parts (mana_glow.hpp), to be added over it where it's drawn: its offset and size
+    /// are the image's with the halo's reach round them. Made from the game's own picture. Nullptr: there's none.
+    const Sprite* manaHalo(std::int32_t imageIndex);
+    /// `at` given an image's decoded pixels, which aren't kept for it.
+    void lookAt(std::int32_t imageIndex, const std::function<void(const nox::video::DecodedImage&)>& at);
 
     /// The GPU renderer's material shader (GpuShaders::material), or nullptr to shade on the CPU;
     /// `split` the one for BC7 images, their material bytes in a texture of their own
@@ -206,6 +246,28 @@ public:
     int hdTileScale(std::int32_t imageIndex) const;
     std::int32_t indexOf(const nox::things::ImageRef& ref);
 
+    /// Whether the pack has in-betweens at all (in_between.hpp).
+    bool hasInBetweens() const { return pack_ && !pack_->inBetweens().empty(); }
+    /// What the pack shows `phase` of the way from an animation's image `from` to its next, `to`
+    /// (inBetweenAt); nothing when either is drawn from video.bag though the pack has it (made to go
+    /// between the pack's own two).
+    InBetween inBetween(std::int32_t from, std::int32_t to, float phase) const;
+    /// An in-between's sprite, coloured as tinted() if `materials` are given; null while it isn't
+    /// decoded (asked of the workers: the key frame is drawn meanwhile), or if it can't be had
+    /// (also a tinted one without the material shader: a texture a set of colours each).
+    /// `withoutShadow`: without the shadow painted into it.
+    const Sprite* inBetweenSprite(std::uint32_t slot, const Materials* materials = nullptr, bool withoutShadow = false);
+    /// Has the workers decode an in-between about to be shown, if it isn't in yet (kNoImage: nothing).
+    void askInBetween(std::uint32_t slot, const Materials* materials = nullptr, bool withoutShadow = false);
+    /// Whether an in-between can be shown between two images drawn without their painted shadows: not when they
+    /// have one and nothing says where the in-between's own is (setHdShadowMasks): it would come and go.
+    bool canGoBetween(std::uint32_t slot, std::int32_t from, std::int32_t to);
+    /// The two together for one image of its own (a creature's, a torch's): its sprite just now,
+    /// `key` (the key frame's) when none is shown or it isn't in yet; null: nothing drawn just now.
+    /// `withoutShadow`: it's drawn without the shadow painted into it (canGoBetween).
+    const Sprite* between(const nox::things::ImageRef& image, const FrameBlend& blend, const Sprite* key,
+                          const Materials* materials = nullptr, bool withoutShadow = false);
+
     /// Where a composite was found, kept by the caller (a floor tile) so the next call with the
     /// same key finds it without looking the key up: good while the cache has let go of no
     /// composite since (and only with this cache).
@@ -213,6 +275,8 @@ public:
         std::uint64_t epoch = 0;
         Entry* entry = nullptr;
     };
+    /// The composite a hint still stands for; null when it has to be asked for by its key.
+    const Sprite* compositeAt(const CompositeHint& hint);
     /// A texture built by the caller from RGBA pixels, cached under `key` (e.g. an edged tile).
     /// `pin`: one of the map's own (an HD floor tile), kept till the next map while the map's
     /// share of the preload cap lasts. `hint` (if given, kept with `key`): where it was last found.
@@ -258,6 +322,7 @@ public:
             std::int32_t index = -1;
             bool tile = false;   ///< a floor tile or edge (hdTile's pixels)
             bool tinted = false; ///< drawn with material colours (tinted(): weapons, armour, NPCs)
+            bool casts = false;  ///< drawn without its painted shadow (withoutShadow): wanted that way too
         };
         std::vector<Image> images;
         /// The HD floor composites the map's tiles make (their texture bytes, estimated).
@@ -351,6 +416,13 @@ public:
     static std::unique_ptr<nox::video::ImagePackReader> openPack(const std::filesystem::path& pack,
                                                                   const std::filesystem::path& videoIdx,
                                                                   bool* checkSources = nullptr);
+    /// The shadow masks to draw pictures without their painted shadows by, from now on (nullptr: none, and
+    /// every picture keeps its own). `checkPictures`: the game's video.idx isn't the one they were made from,
+    /// so a mask is used only on the very picture it's for. What was made by others stays: setPack drops it.
+    void setShadowMasks(std::unique_ptr<nox::video::ShadowPack> masks, bool checkPictures);
+    /// The same for the HD pack's own pictures (video_hd_shadows.nxs), which these come first for; what they don't
+    /// have goes by the original's. `checkPictures`: the pack isn't the one they were made from.
+    void setHdShadowMasks(std::unique_ptr<nox::video::ShadowPack> masks, bool checkPictures);
     /// The slots kept from video.bag because the game's image differs from the one the pack's was
     /// made from (setPack's check).
     std::size_t sourcesDiffering() const { return sourcesDiffering_; }
@@ -408,6 +480,12 @@ private:
     /// Whether an HD image is decoded on the workers: there are workers, and video.bag has the
     /// image to draw meanwhile (an image only the pack has is decoded when asked, as before).
     bool decodesLater(std::int32_t index) const;
+    /// The mask of the shadow painted into the image (null: none, or it's of another picture than this one).
+    const nox::video::ShadowPack::Entry* shadowMask(std::int32_t index);
+    /// The HD pack's picture's own mask, or nullptr.
+    const nox::video::ShadowPack::Entry* hdShadowMask(std::int32_t index) const;
+    /// The job as it goes to be made: with the painted shadow it takes out, if any.
+    DecodeJob complete(DecodeJob job);
     /// The job asked for again, at most every kReaskMs per entry (keeps it from going stale).
     void ask(Entry& entry, const DecodeJob& job);
     /// An HD sprite's texture and mips from a decode (`entry.bytes` counted), or its place on the
@@ -452,6 +530,12 @@ private:
     /// shaderTints_), its key there.
     using TintKey = std::pair<std::int32_t, MaterialColours>;
     std::map<TintKey, std::map<std::string, Entry>::iterator> tintIndex_; ///< the CPU's tints in composites_
+    std::unique_ptr<nox::video::ShadowPack> shadowMasks_;   ///< setShadowMasks
+    bool checkPictures_ = false;                            ///< and its check: of each image once,
+    std::unique_ptr<nox::video::ShadowPack> hdShadowMasks_; ///< the HD pack's own pictures' (setHdShadowMasks)
+    bool checkHdPictures_ = false;
+    std::unordered_map<std::int32_t, bool> samePicture_;    ///< whether it's the picture its mask is for
+    std::map<DecodeJob::Key, std::uint64_t> withoutAskedMs_; ///< withoutShadow's on their way, when last asked for
     std::map<std::string, std::int32_t> namedIndex_;
     std::map<std::string, std::optional<std::int32_t>> packNamed_; ///< packNamed()'s slots by name
     SDL_GPURenderState* materialState_ = nullptr;
@@ -492,6 +576,8 @@ private:
 
     // The workers (with a pack's path) and what's on the way from them.
     std::unique_ptr<ImageDecoder> decoder_;
+    std::map<DecodeJob::Key, std::uint64_t> betweenAskedMs_; ///< in-betweens on their way, when last asked for
+    std::set<std::uint32_t> betweenFailed_;                  ///< those that couldn't be had
     std::set<std::int32_t> tilePending_;                 ///< hdTile's being decoded
     std::map<std::int32_t, std::uint64_t> tileAskedMs_;  ///< and when each was last asked for
     std::map<std::string, std::uint64_t> compositeAskedMs_; ///< compositeLater's being built, when last asked for
@@ -507,6 +593,8 @@ private:
     std::size_t preloadEstimate_ = 0;  ///< the kept images' estimated texture bytes
     double preloadDecodeMs_ = 0;       ///< the workers' time on them
     bool preloadLogged_ = true;
+    std::size_t mapWithoutBytes_ = 0;  ///< those of them without their painted shadow, by a cap of their own
+    std::size_t sessionWithoutBytes_ = 0; ///< likewise the session's
     std::size_t compositeReserve_ = 0;  ///< the cap's share for the map's floor composites
     std::size_t pinnedPageBytes_ = 0;   ///< pinned pages made for them so far
     // The session's (beginSession): its jobs (queued again ahead of each map's while any is

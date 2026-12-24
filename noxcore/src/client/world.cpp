@@ -82,10 +82,8 @@ std::string asciiAt(std::span<const std::uint8_t> m, std::size_t off, std::size_
 // A type id's object class bits (type ids are the thing.bin index + 1); nullopt if unknown.
 std::optional<std::uint32_t> World::classOf(std::uint16_t typeId) const
 {
-    if (!things_ || typeId == 0 || typeId > things_->things.size()) {
-        return std::nullopt;
-    }
-    return things::thingClasses(things_->things[typeId - 1u]);
+    const auto* t = things_ ? things_->byTypeId(typeId) : nullptr;
+    return t ? std::optional(things::thingClasses(*t)) : std::nullopt;
 }
 
 std::optional<std::uint32_t> World::drawableClass(std::uint16_t netCode, std::uint16_t typeId) const
@@ -106,8 +104,8 @@ const Drawable* World::drawable(std::uint16_t netCode) const
 
 std::string World::thingName(std::uint16_t typeId) const
 {
-    if (things_ && typeId != 0 && typeId <= things_->things.size()) {
-        return things_->things[typeId - 1u].name;
+    if (const auto* t = things_ ? things_->byTypeId(typeId) : nullptr) {
+        return t->name;
     }
     return "#" + std::to_string(typeId);
 }
@@ -380,10 +378,11 @@ bool World::removesItself(const Drawable& d) const
 {
     // CliNet_OnPacket leaves "AnimateDraw" objects whose animation kind is OneShotRemove (1,
     // get_animation_kind_id) alone: they remove themselves when the animation ends.
-    if (!things_ || d.typeId == 0 || d.typeId > things_->things.size()) {
+    const auto* t = things_ ? things_->byTypeId(d.typeId) : nullptr;
+    if (!t) {
         return false;
     }
-    const auto& draw = things_->things[d.typeId - 1u].draw;
+    const auto& draw = t->draw;
     if (!draw || draw->type != "AnimateDraw" || draw->data.size() < 3) {
         return false;
     }
@@ -568,14 +567,23 @@ void World::team(std::span<const std::uint8_t> m)
         teams_[u32At(m, 2)].name = utf16At(m, 6, 20, linkText());
         break;
     case 0x05:
-        teams_[u32At(m, 2)].members.clear();
-        break;
     case 0x06:
-        teams_.erase(u32At(m, 2));
+    case 0x07: {
+        const auto id = sub == 0x07 ? 0u : u32At(m, 2);
+        for (auto& [_, p] : players_) {
+            if (sub == 0x07 || p.team == id) {
+                p.team = 0;
+            }
+        }
+        if (sub == 0x07) {
+            teams_.clear();
+        } else if (sub == 0x06) {
+            teams_.erase(id);
+        } else {
+            teams_[id].members.clear();
+        }
         break;
-    case 0x07:
-        teams_.clear();
-        break;
+    }
     case 0x08:
         teams_[u32At(m, 2)].score = u32At(m, 6);
         break;
@@ -986,7 +994,8 @@ void World::apply(std::span<const std::uint8_t> m, std::uint32_t frame)
             const std::uint32_t since = u32At(m, 1);
             // (By the type's own name, not a copy of it: "#<id>" for an unknown type is never it.)
             const auto summonEffect = [&](std::uint16_t typeId) {
-                return things_ && typeId != 0 && typeId <= things_->things.size() && things_->things[typeId - 1u].name == "SummonEffect";
+                const auto* t = things_ ? things_->byTypeId(typeId) : nullptr;
+                return t && t->name == "SummonEffect";
             };
             std::erase_if(drawables_, [&](const auto& kv) {
                 const Drawable& d = kv.second;
@@ -1033,10 +1042,14 @@ void World::apply(std::span<const std::uint8_t> m, std::uint32_t frame)
         }
         break;
     case Op::ReportEnchantment:
+        // (A map object's, net code bit 15, too: Cli_GetStaticDrawableByNetCode's drawable.)
         if (Drawable* d = drawableAt(1)) {
             d->buffs = u32At(m, 3);
-        } else {
+        } else if (!(u16At(m, 1) & 0x8000)) {
             keepEarly(u16At(m, 1)).buffs = u32At(m, 3);
+        }
+        if (StaticObjectState* s = staticAt(1)) {
+            s->buffs = u32At(m, 3);
         }
         break;
     case Op::ReportXStatus:
@@ -1374,8 +1387,8 @@ void World::apply(std::span<const std::uint8_t> m, std::uint32_t frame)
         if (!listed && free != self_.summons.end()) {
             const bool first = self_.summonCount() == 0;
             std::uint8_t size = 4;
-            if (things_ && typeId >= 1 && typeId <= things_->things.size()) {
-                const auto sub = things_->things[typeId - 1u].attribute("SUBCLASS");
+            if (const auto* t = things_ ? things_->byTypeId(typeId) : nullptr) {
+                const auto sub = t->lastAttribute("SUBCLASS");
                 const std::string_view sv = sub ? *sub : std::string_view{};
                 size = sv.find("SMALL_MONSTER") != std::string_view::npos    ? 1
                        : sv.find("MEDIUM_MONSTER") != std::string_view::npos ? 2

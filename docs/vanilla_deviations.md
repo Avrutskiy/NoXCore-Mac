@@ -286,8 +286,46 @@ Options switch unless noted.
   our last one is still out (spell_limits.cpp). Vanilla fails the cast silently. Always on.
 - **Soft puffs:** smoke blasts as particle puffs (Smooth FX); toxic clouds likewise, with HD Spell
   FX (VD-48).
-- **Per-pixel lighting, smooth effects, glows and bloom:** noxsdl's own (Options' Pixel Light,
-  Smooth FX and Bloom); the original draws none of them.
+- **Per-pixel lighting, smooth effects, glows and bloom:** noxsdl's own (Options' Lighting: Pixel
+  Light, Smooth FX and Bloom); the original draws none of them. Per pixel, a cone of light's edges
+  fade over the 23 units to each side that the original's light grid blends them across, without the
+  grid's steps (light_cone.hpp, SoftKite).
+- **Dynamic shadows:** noxsdl's own (Options' Lighting: Dynamic Shadows, off by default;
+  light_shadow.hpp, light_occluders.hpp). Walls and shut doors stop each light, and solid objects
+  and creatures cast shadows in it, where the original's lights shine through them all: people,
+  creatures, trees and poles their own outlines, as the light sees them (shadow_outlines.hpp),
+  other things a wedge as wide as they are. What casts a
+  shadow is drawn without the one painted into its picture, by finished masks (shadow_pack.hpp):
+  the game's own pictures' come with the game and an HD image pack's with that pack, and are made again
+  only where the player has changed them, asked first (shadow_setup.hpp), and a painted
+  shadow that's an object of its own (a street lamp's) isn't drawn. Cones of light have soft sides. Glowing missiles seen on the screen (pixies, fireballs, energy bolts) light what
+  they pass, further than in the original (missile_lights.hpp), and magic missiles' random light is
+  evened out. Torches, candles, fireplaces and flames, and whatever else has thing.bin's FLICKER but
+  missiles, stir smoothly (a light's reach about its middle one, a little brighter and dimmer, and
+  swaying a little where no wall or thing is near), where the original gives each another strength at
+  random every game frame, up to a quarter over its own (fire_lights.hpp, `burnEvenly`). Lights carry
+  further (the walls and things take more light than the maps were made
+  for), and where several overlap their sum is eased towards the art's own brightness, not cut off
+  at it, and a shadow takes its light's part of the outcome, or the others would drown it. The glow the
+  game gives players, monsters and what can be picked up doesn't fill the outlines other lights
+  throw, and a monster's or an item's throws no shadows. Creatures the player can't see cast none. Obelisks, mana
+  crystals and floors and walls of crystal glow blue (mana_glow.hpp). Options' Ambient Light leaves
+  20-100% of a map's ambient light (all of it by default), or with Auto Ambient (off by default)
+  darkens bright places, not dark ones, most where there are lamps, fading from one place to the
+  next (auto_ambient.hpp). In a mod's weather (nox.weather), fog and
+  snow soften the lights: paler shadows with softer edges, pools of light that fade sooner, and the
+  air glowing round each light (air_light.hpp); rain and flakes take the colour of the lights near
+  them, and a storm's lightning comes from one side, throwing the shadows of walls, trees and
+  creatures for as long as it lasts (sky_light.hpp). Not in the 3D view. Extra looks go with it, each
+  with a switch of its own (light_looks.hpp; the console's noxsdl lightlooks): soft shade on the floor
+  along walls and round what stands on it (contact_shade.hpp); cooler shade, warmer lamps that waver a little, and
+  strong lights that take the floor past its art's own brightness (light_mood.hpp); and creatures,
+  things, walls and floors lit pixel by pixel by where the lights are, their shape taken from their
+  own pictures, with a bright edge on what stands near a light (relief.hpp); light carried on
+  from the floor it falls on, in the floor's colours, round corners and into the shade (bounce_light.hpp);
+  a little low mist and dust that show where a light catches them, more on dark maps (ground_mist.hpp);
+  and outdoors, which is worked out from the floors, walls and trees (outdoors.hpp), a part of the map's
+  own light from one way: a sun, or a moon on dark maps, with long shadows and the shade of clouds (sun.hpp).
 - **Escape closes an open inventory** first (as it does the all-sets bar and the spell book),
   before the in-game menu (2026-10-07).
 - **The view is drawn behind the newest snapshot** for smooth motion, by a delay that adapts to
@@ -352,7 +390,20 @@ Options switch unless noted.
     exe clips them exactly at the polygon's edges (left open);
   - SightMap::visible (a point up to 2 units past an edge counting, one off the view where its
     line leaves the view) is left for a beam whose ends were never both known, and the minimap's
-    and the predicted drawables' own uses (as before).
+    and the predicted drawables' own uses (as before);
+  - the drawable sight test's points on the screen's edge rows or columns or past them (and the
+    sight blockers and doors standing there, by whether the sweep reached them) go against a
+    second polygon, worked out the game's way over the screen grown by 264 units on every side
+    (noxcore client::SightRegion::buildForDrawables, noxsdl SightMap::drawRegion), not the
+    screen's own, whose edges run along the screen's sides: a drawable standing on the screen's
+    edge row or past it, whose image reaches onto the screen, is drawn while the eye sees it there
+    and hidden while a wall or object is in the way, creatures and players included (2026-12-19;
+    original_bugs.md, OB-445). The box rule is the game's, against the screen. Points and blockers
+    strictly inside the screen go by the screen's own polygon and sweep, so there the answer is
+    exactly the game's (OB-182's slivers included) and who sees whom past walls and pillars is
+    unchanged; the cursor's hover and the pickups take the same test.
+    The pad's aim and A and the minimap's obelisks also want the drawable's box on the screen
+    (SightMap::drawableSeenOnScreen): the game's test never sees one wholly off it.
 - **Improved wall culling** (2026-10-14; the console's `noxsdl walls classic on` brings back the game's for comparison). The floor's region,
   the drawables' sight test and the blockers reached stay the game's; only which walls are drawn
   and where they're cut differ (noxcore client::SightRegion::setImprovedWalls / wallView, noxsdl
@@ -417,8 +468,8 @@ Options switch unless noted.
 - **Options' Screen Resolution can be changed in a game** (2026-10-07): all
   four (640 x 480, 800 x 600, 1024 x 768, 1024 x 576) stay clickable and apply at once, the view
   re-fitted the next frame. Vanilla's in-game Options (initOptionsInGame) leaves only the one in use on.
-  The server keeps the view size the join gave it, so a view grown wider than that may show its
-  edges without moving things until the next join. Revert: options_window.cpp's
+  A game you host is told the new size. Another host keeps the one the join gave it, so a view grown
+  past that may show its edges without moving things until the next join. Revert: options_window.cpp's
   `setEnabled(w, !inGame || current)`.
 - **1024 x 576 in every install, and the first run's resolution** (2026-10-23): an Options.wnd
   without the 1024 x 576 button (only some installs' files and string tables have it) gets a copy
@@ -426,17 +477,22 @@ Options switch unless noted.
   Without a nox.cfg (default.cfg's 640 x 480) or a VideoMode in it, the view is 1024 x 576 (was
   1024 x 768), most screens being 16:9. Revert: options_window.cpp's added button and main.cpp's
   default "1024 576 16".
-- **Screen Resolution is a drop-down, with an ultra widescreen 1376 x 576** (2026-10-28): the five
+- **Screen Resolution is a drop-down, with an ultra widescreen 1376 x 576** (2026-10-28): its rows
   don't fit the panel's box as radio buttons, so a drop-down (as the advanced panel's) takes their
   place, labelled "1024 X 576 (16:9)" and "1376 X 576 (21:9)" for the widescreen two. 1376 x 576 is
   3440 x 1440 screens' shape: 576 high as 1024 x 576 and about the area of 1024 x 768 (792k against
-  786k units), more of the world sideways and less up and down than a 4:3 player. A VideoMode wider
-  than 1024 is held to 1376 x 576 (app_settings.cpp), the rest to 1024 x 768 as before; the server
+  786k units), more of the world sideways and less up and down than a 4:3 player. The server
   sends what the join's screen size covers, as vanilla's does for any size.
-- **Options' advanced panel has two tabs** (2026-10-14): General and More
-  along its top, drawn as the Server Settings' tabs (servopts.wnd's UITabs art); More holds the
-  rarely changed switches (Soft Shadow Edge, Fade Objects, Render GUI, Frame Rate), General the
-  rest. The game's panel (AdVidOpt.wnd) is one list. It opens on General every time.
+- **Larger widescreen resolutions** (2026-12-21, noxsdl/src/resolutions.hpp): 1184 x 666 is 16:9 with
+  the area of 1024 x 768. 1280 x 720, 1600 x 900, 1920 x 1080, 2144 x 1206, 2560 x 1440, 3200 x 1800
+  and 3840 x 2160 show more of the world than any of the original's, in every kind of game. A
+  VideoMode of another size is held to 1024 x 768, or 1376 x 576 when wider than 1024 (viewSizeOf).
+  Revert: those rows out of kResolutions.
+- **Options' advanced panel has three tabs** (2026-10-14; Lighting with dynamic shadows): General, More
+  and Lighting along its top, drawn as the Server Settings' tabs (servopts.wnd's UITabs art); More holds
+  the rarely changed switches (Soft Shadow Edge, Fade Objects, Render GUI, Frame Rate), Lighting what
+  goes with dynamic shadows, General the rest. The game's panel (AdVidOpt.wnd) is one list. It opens on
+  General every time.
 - **HD images are loaded ahead, and the map waits for them** (2026-10-13; only with the HD
   image pack): an image the pack holds in HD is never drawn as its
   SD original. At start-up the images any map can need (players' bodies, armour and weapons in
@@ -830,6 +886,9 @@ frames and sound are its decoder's (noxcore video/vqa.hpp). Where noxsdl differs
 - **Scaled to the window:** the exe switches the display to 640 x 480 for a movie and puts the
   640 x 400 picture at y 40; noxsdl draws that 640 x 480 scaled to fit the window and centred, as
   it draws the menus (smoothly filtered). The pointer isn't drawn, as the exe hides it.
+- **After a switch to full screen** (Options' Display: Fullscreen), a movie begins only 3 s later, with
+  clicks and keys ignored till then: the monitor can be black a while as its mode is set, and the
+  start-up's first logo played unseen.
 - **Frames by the mixer:** frame n shows once the mixer has played n / 15 s of the movie's sound
   (the exe times frames by its own DirectSound buffer), and none is dropped (the exe
   drops frames only when it falls behind). The sound plays on our mixer at full volume beside the
@@ -1139,8 +1198,10 @@ The engine's logic is the exe's; these are where the output differs.
   or a sysop loads one.
 - **Ours (on unless switched off: the General page's Map Vote, noxcore.cfg's ServerMapVote;
   never in a quest or a solo game):**
-  - At a match's end the server picks up to four maps the game's mode can be played on (the
-    cycle's next first, the map just played left out) and announces them in chat as numbered
+  - At a match's end, with the map cycle on, the server picks up to four of the cycle's maps for
+    the game's mode (its next first, the map just played left out), or of all its maps for the
+    mode when the cycle lists none for it (fewer than two to pick from: no vote). With the cycle
+    off no vote comes up by itself: the same map again, as stock. It announces them in chat as numbered
     lines. Players vote by saying a number; noxsdl players also see a window with each map drawn
     from above (noxsdl/src/map_thumbnail.cpp, map_vote_window.cpp) and click one; an arrow at
     the window's top right folds it to its title line (at the top of the screen) and back. The vote runs
@@ -1531,6 +1592,10 @@ The engine's logic is the exe's; these are where the output differs.
     host, by the host. GetHost stays the host: only the host sets off story scenes.
   - Same class only: the lobby refuses another class (the Access settings' classes refused; the
     game list shows them refused); noxsdl names the campaign's class in its "couldn't join" line.
+    A guest whose character comes out of another class past that (a character file the host's
+    checks didn't refuse, VD-90) is told why, what it summoned or laid goes at once (by every class
+    it has been: PlayerControl::classesHad), and it's let go at the next tick, its character not
+    kept; its key is refused the same way for the rest of the session (CoopDirector::tick).
   - Where a script gives a builtin the host ("the player"): Frozen holds every player, MoveObject
     moves the party (the others at clear points about the host), JournalEntry / Edit / Delete
     are every player's, HasItem is true when any player holds the thing, AwardSpell is every
@@ -2091,9 +2156,45 @@ The engine's logic is the exe's; these are where the output differs.
 - **Revert:** a process-wide switch for re-enter; nothing to take for the level (the game's value
   is memory outside the table).
 
+### VD-90: A guest's own character file is taken once, and read with a quest's checks (owner approved 2026-12-19)
+
+- **Vanilla:** the solo game has no remote guests. A network game reads a client's SAVE_SERVER with
+  the network's rules (its class, spells and things as the file has them); a quest's read
+  refuses a file whose class the game refuses or whose book holds another class's spell, and its
+  writer leaves out what's over the quest's limits.
+- **Ours (a solo game's guest: a co-op campaign's; `GameHost::onFile`, `server::GuestChecks` in
+  `noxcore/src/server/player_save.cpp`):** the guest's own file is taken once a connection, up to
+  60 s after its first CLIENT_READY (a co-op guest sends it as the host greets it); a later one is
+  ignored, and the host's log says so. It's refused whole (nothing of it applied; the guest plays
+  on with the character its join made) when its class is one the game refuses or none of the
+  three, it has a second Attrib or Spellbook section, its book holds a spell of another class
+  (unless the game is multiclass) or past level 3, or it carries more than a quest's 0xA00 things.
+  Its enchantments aren't cast (nor a warrior's Berserker Charge or Tread Lightly under way; the
+  cool-downs stand), and what it carries over a quest's limits is left out: at most nine of each
+  potion, the Infinite Pain wands up to ForceOfNatureStaffLimit. The host's own save and load are
+  as before.
+- **Why:** by the owner's decision, 2026-12-19: a guest's client could otherwise send any
+  character, any number of times.
+- **Risk:** none for an honest guest: the campaign's own pickup holds nine of a potion at most (a
+  file with more failed its read part-way before: its gold taken, its things lost).
+- **Revert:** pass no checks to `loadSentPlayerData` in `GameHost::onFile`, and drop the once and
+  60 s rule there.
+
+### VD-91: A player held out of play has no say in a vote and isn't counted in one (owner approved 2026-12-19)
+
+- **Vanilla:** every player votes in a kick vote or a quest's vote, and each counts towards its
+  "all but one" (no player is held out of play in the stock game).
+- **Ours (`GameHost::onVote`, `updateVotes`, `castVote`, `callVote`):** a stock player a NoX Core-only
+  game holds out of play (Options::stockRefusal) can't start or cast a kick vote, a quest's vote
+  or the map vote, and isn't counted in their tallies (`voteCount`, `mapVoters`). Nor is its
+  MSG_TRY_ABILITY taken.
+- **Why:** by the owner's decision, 2026-12-19: a player who can't play has no say over those who
+  do.
+- **Revert:** drop the `heldOutPeer` / `heldOutUnit` checks in those functions.
+
 ## Menus: Westwood Online (no effect on the wire)
 
-### VD-25: The WOL connection is let go for a game, and made again after it
+### VD-25: A game whose XWIS channel can't be joined is joined all the same
 
 - **Vanilla:** WOLAPI's one session lasts from the login through the chat, the game list and the
   game (a host's game is its channel on that session; a guest stays logged in too), till the
@@ -2103,16 +2204,21 @@ The engine's logic is the exe's; these are where the output differs.
   the host's own game code does nothing when a guest joins its channel (no check of the channel's
   users at its TRY_JOIN, nothing sent to the guest), and WOLAPI sends no UDP of its own (its pings
   are ICMP).
-- **Ours (the join):** noxsdl never joins a game's channel: logged off, it sends the TRY_JOIN to the
-  listed address at once. A host behind something that lets in only the players in its channel
-  (a community tool, not GAME.EXE) would never hear it; not settled (2026-11-13).
-- **Ours:** noxsdl logs off (QUIT, then waits up to 3 seconds for XWIS to close) before it joins
-  or hosts a game (Menus::join), since a hosted game posts itself on a connection of its own with
-  the same nick (lobby/xwis_host) and the menus aren't run during a game to answer XWIS's pings.
-  Back from a game out of the chat, it logs in again (Menus::showGameBrowser) and the game list's
-  Back is the chat's again.
-- **Revert:** keep `wol_` through the game, pumped from the game loop, and give XwisHost the
-  session instead of its own login.
+- **Ours:** the same one login, kept through the game (Menus::wol_; Menus::keepWolLogin while the
+  menus don't run): a guest joins the channel first (Menus::enterGameChannel), stays in it for the
+  game and leaves it back at the game list; a hosted game is its channel on that login (XwisHost).
+  Beside that:
+  - Refused, or unanswered for 5 seconds, the TRY_JOIN goes to the host anyway: the host doesn't
+    look at its channel, and says itself when it's full or closed.
+  - The channel isn't asked for when XWIS never answered the login's version check (numeric 379):
+    it closes the connection on a guest's JOINGAME then. (Seen 2026-11-13 on logins a few minutes
+    after the last one from the same address.)
+  - The login lost during a game, a hosted game logs in by itself, under the same nick, and is
+    posted again; a guest is logged in again back at the game list.
+  - Skip Login has no login to join a channel on; its hosted game's is its own.
+- **Before 2026-12-23** NoX Core logged off XWIS before every game and never joined a game's
+  channel, so whatever counts a server's players by its channel missed ours.
+- **Revert:** drop the versionChecked and kChannelWaitMs fallbacks in noxsdl/src/menus_wolchat.cpp.
 
 ### VD-26: The chat's Clans and Ladder buttons are off
 
@@ -2152,6 +2258,9 @@ The engine's logic is the exe's; these are where the output differs.
     login, "NoX" and six hex digits with the nick as its password (lobby::xwisGuestNick,
     Menus::hostLogin); before 2026-11-13 it was LAN only.
   - --browse opens Network's list.
+  - The saved logins are where the game keeps them, the registry, on Windows; elsewhere, with no
+    registry, in noxcore_logins.cfg beside noxcore.cfg, readable by its owner only
+    (noxcore/src/io/wol_login.cpp).
 - **Revert:** Options::servers left empty (no servers.txt); in Westwood Online's list,
   Options::lan off; Register's own screen back in place of Skip Login.
 
@@ -2250,10 +2359,10 @@ The engine's logic is the exe's; these are where the output differs.
   the missiles' list till the next sweep, its owner field as it was: the next frame's searches find
   it as the exe's do (several callbacks have no 0x20 test). What still differs meanwhile: a
   walk of every object (ours' objects) doesn't meet it; its owner's lists and its slaves are let go
-  of at the first sweep, not the second; the clients are told it's gone the frame it's deleted,
-  not the next.
+  of at the first sweep, not the second. (The clients are told it's gone as it's freed, the frame
+  after, as the exe's are: issue #100.)
 - **Revert:** keep the swept ones in the objects till the next sweep, each walk of them taught to
-  skip 0x20 where the exe's does; let go of the owner and tell the clients at the second sweep.
+  skip 0x20 where the exe's does; let go of the owner at the second sweep.
 
 ### VD-30: The ray walk ends when a band repeats
 
@@ -2289,6 +2398,25 @@ The engine's logic is the exe's; these are where the output differs.
 - **Revert:** stop at the first noted place, as the game does (a modded file's later monsters then
   without their numbers); not wanted: content packs patch monster.bin.
 
+### VD-89: thing.bin loads with an unknown COLLIDE, DIE, DAMAGE or DAMAGESOUND function, with a warning (owner approved 2026-12-19)
+
+- **Vanilla:** the server's thing reader looks each function line's name (the value's first word,
+  matched case and all) up in that key's table. For COLLIDE, DIE, DAMAGE, DAMAGESOUND and XFER a
+  name the table hasn't fails the read of the whole thing.bin, and the game doesn't start. (For
+  UPDATE, INIT, CREATE, DROP, USE, PICKUP and the client's CLIENTUPDATE it changes nothing: the
+  line before it stands. Ours does the same: `ThingDef::lastAttribute` skips such lines.)
+- **Ours:** `things::parseThingDb` (`noxcore/src/things/thing_db.cpp`) refuses the file only for
+  XFER, with an error naming the type and the name: an object of such a type couldn't be saved
+  (solo saves, the objects carried to the next map, the map editor's saves). For COLLIDE, DIE,
+  DAMAGE and DAMAGESOUND it loads the file with the name kept, which picks no handler (the server
+  picks them by the game's names only, so the type acts as one with no such function), and
+  writes one warning line for each such line to the program's log (the content-pack log),
+  naming the type, the key and the name. A content pack's or mod's thing.patch matches
+  (`noxcore/src/content/thing_patch.cpp`): such a line is made with the same warning, an unknown
+  XFER name is refused. The shipped thing.bin has none of these names: it loads with no warning.
+- **Revert:** refuse the file in `things::unknownFunctionNameRefused` for all five keys, as the game
+  does; not wanted: a modded file's harmless line would stop the game.
+
 ### VD-77: A WebWand's spark is made and lasts 20 frames, where the game faults
 
 - **Vanilla:** FireWandUse's createSpark writes the spark's count and kind into update data and
@@ -2316,6 +2444,27 @@ The engine's logic is the exe's; these are where the output differs.
   experience and wear can then come out a point different now and then, and positions, missile
   paths and sight edges differ in their last bits.
 - **Revert:** switch it back on (the default).
+
+### VD-92: A player's important queue before its ready is capped; its asks that only grow it wait for its ready (owner approved 2026-12-19)
+
+- **Vanilla:** the important messages wait in one pool for every player, 3072 of up to 150 bytes in
+  a network game; when it's full the player holding most is let go. A client's
+  REQUEST_TIMER_STATUS and INFO_BOOK_DATA are answered through it whenever they come, and its
+  INCOMING_CLIENT is taken each time (each sends it every player again). Any packet is word from
+  it for the silence check.
+- **Ours (`GameHost::hold`, `closeOverflowed`, `onPayload`):** each player's queue is its own, held
+  till its CLIENT_READY; past GameHost::kMaxHeld (20000) messages or kMaxHeldBytes (4 MiB) the
+  player is let go as a silent one is (the host's log says so). A normal join or map change holds
+  a few dozen. Before its ready a player's REQUEST_TIMER_STATUS and INFO_BOOK_DATA are ignored
+  (the stock client asks for the timer only when a TIMER_STATUS it got is stale, and for a book
+  only in play), and INCOMING_CLIENT is taken once a join (the stock client sends it once, as its
+  game starts). A packet of nothing but such ignored messages isn't word from a player not yet
+  ready: it doesn't put off the 90 s silence check.
+- **Why:** by the owner's decision, 2026-12-19: a client that never readies could otherwise grow
+  its queue without end (each one-byte ask queued an answer), and keep itself in by sending them.
+- **Risk:** a timer ask that crosses a map change unanswered leaves the client's timer as the last
+  TIMER_STATUS had it till the next.
+- **Revert:** take the asks in `onPayload` as before, and drop the caps in `hold`.
 
 ## Map scripts
 
@@ -2489,3 +2638,15 @@ The engine's logic is the exe's; these are where the output differs.
 - **Why:** by the owner's decision (2026-11-04): either stopped a custom map's handlers for good.
 - **Revert:** in `ScriptHost::call`, drop the `resetStack`; in `callBlock`, call the first waiting
   handler whatever it is.
+
+### VD-93: The save lists' lines are short, one row each
+
+- **Stock:** each save's line has Windows' short date with the time, and "<name> the <class> -
+  <place>", all in the large font. With today's four-digit years, a long name or a long place the
+  line wraps, and the list's columns no longer line up.
+- **Ours (`save_list.cpp`, `solo_saves::whenText`):** the date and time in the small font, the year
+  only for a save from another year; "<name> the <class> - <place>", cut with "..." when it's too
+  long, a long name before its class and place. The
+  same on the Load Game screen, the in-game Save/Load menu and the list of backups.
+- **Why:** every save stays on one row and reads at a glance.
+- **Revert:** in `savelist::fill`, make the lines as the stock ones and leave out `setColumns`.

@@ -52,6 +52,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -454,6 +455,9 @@ void GameHost::takePackets()
         switch (e.kind) {
         case net::ServerTransport::Event::Kind::Payload:
             onPayload(e.peer, e.bytes);
+            if (!overflowed_.empty()) {
+                closeOverflowed(); // (noxcpp: an important queue run over)
+            }
             break;
         case net::ServerTransport::Event::Kind::Closed:
             leave(e.peer);
@@ -493,7 +497,7 @@ void GameHost::tick(std::uint32_t nowMs)
     }
     const std::uint64_t due = static_cast<std::uint64_t>(nowMs - startMs_) * rate / 1000;
     for (int guard = 0; substepsRun_ < due && guard < 64; ++guard) {
-        server_.setPlayersPresent(std::ranges::any_of(players_, [](const auto& p) { return p.second.ready; }));
+        server_.setPlayersPresent(mapStartMayRun());
         server_.step(); // (a frame's clients' update runs at its tick end: frameClients)
         ++substepsRun_;
         if (!server_.steppedFrame()) {
@@ -517,6 +521,9 @@ void GameHost::tick(std::uint32_t nowMs)
         } // (asked: the next frame loads it, Server::requestMapLoad)
     }
     substepsRun_ = std::max(substepsRun_, due); // (a long stall isn't run back)
+    if (!overflowed_.empty()) {
+        closeOverflowed(); // (noxcpp: an important queue run over)
+    }
     if (!refused_.empty()) {
         putOutRefused(); // (noxcpp: Options::stockRefusal's holds that are up)
     }
@@ -673,14 +680,15 @@ void GameHost::afterFrame()
     // a player's own before it's ready wait for it.
     auto broadcasts = std::exchange(server_.world().broadcasts(), {});
     const bool forPeer = static_cast<bool>(options_.forPeer); // (noxcpp: a mode's per-client wording)
-    // What left the world: the clients that knew it hear it's gone (MSG_DESTROY_OBJECT 0x31:
+    // What left the world: the clients that knew it hear it's gone (MSG_DESTROY_OBJECT 0x31, or
+    // MSG_OBJECT_IN_SHADOWS 0x33 for what decayed, which fades out there:
     // SrvNet_ReportDestroyObject's Net_QueueImportant(its index, .., onlyJoined 1)).
-    for (const std::uint32_t gone : std::exchange(server_.world().removed(), {})) {
+    for (const auto& [gone, fades] : std::exchange(server_.world().removed(), {})) {
+        const auto op = static_cast<std::uint8_t>(fades ? net::Op::ObjectInShadows : net::Op::DestroyObject);
         for (auto& [peer, p] : players_) {
             if (p.knows.erase(gone) != 0) {
                 sendImportant(peer,
-                              std::vector<std::uint8_t>{static_cast<std::uint8_t>(net::Op::DestroyObject), static_cast<std::uint8_t>(gone),
-                                                        static_cast<std::uint8_t>(gone >> 8)},
+                              std::vector<std::uint8_t>{op, static_cast<std::uint8_t>(gone), static_cast<std::uint8_t>(gone >> 8)},
                               true);
             }
         }
@@ -698,7 +706,7 @@ void GameHost::afterFrame()
                     if (auto text = textFor(peer, bytes)) {
                         bytes = std::move(*text); // (noxcpp: its text as the client takes it)
                     }
-                    p.pending.push_back({std::move(bytes), false});
+                    hold(p, std::move(bytes), false);
                 }
             }
         }
@@ -714,7 +722,10 @@ void GameHost::afterFrame()
     }
     // A player moved at a stroke: everything's owed to it afresh, and it knows
     // nothing but the creatures and the always-sent (0x20400006) and the destroyed.
-    for (const std::uint32_t moved : std::exchange(server_.world().forgetting(), {})) {
+    std::vector<std::uint32_t> forgetting = std::exchange(server_.world().forgetting(), {});
+    std::ranges::sort(forgetting); // (once each, however often a script moved it this frame)
+    forgetting.erase(std::ranges::unique(forgetting).begin(), forgetting.end());
+    for (const std::uint32_t moved : forgetting) {
         for (auto& [peer, p] : players_) {
             if (p.extent != moved) {
                 continue;
@@ -1080,8 +1091,8 @@ void GameHost::updatePlayer(HostedPlayer& p)
     // What's owed of an object it's sent (netUpdateObjectSpecial: sendOwedReports).
     const auto special = [&](ServerObject& o) { sendOwedReports(transport_, p.peer, world, o, bit); };
     // SrvNet_UpdatePlayer: its own height every 15 s, staggered by its slot (not the
-    // host's own, 0x1F).
-    if ((p.slot & 31) != 0x1F && (frame + (p.slot & 31)) % (30u * 15u) == 0) {
+    // host's own, the exe's player 0x1F: whatever its slot, and a guest in slot 31 gets it).
+    if (!isHostPlayer(p) && (frame + (p.slot & 31)) % (30u * 15u) == 0) {
         transport_.sendReliable(p.peer, heightReport(*unit));
     }
     // The payload: the frame's timestamp, then the update stream, then the notices. (Its buffers
@@ -1294,11 +1305,10 @@ void GameHost::updatePlayer(HostedPlayer& p)
         if (o.pendingDelete || o.holder != 0) { // (netSendObjects2Plr: not 0x20, ours' pendingDelete)
             continue;
         }
-        const bool inView = true; // (the grid found it in view)
         // A change in its friendship to this player (netSendObjects2Plr's first: SrvNet_SendFriendAddRemove,
         // MSG_OBJECT_FRIEND_ADD 0x34 / _REMOVE 0x35, its code), not its own: the client marks its
         // friends (our creatures' dot, MonsterDraw).
-        if (inView && !own && (o.friendOwed & bit) && !(o.classes & 0x40000000u)) {  // (that bit: ClientPredict)
+        if (!own && (o.friendOwed & bit) && !(o.classes & 0x40000000u)) {  // (that bit: ClientPredict)
             const std::uint16_t code = netCodeOf(o);
             sendImportant(p.peer, {static_cast<std::uint8_t>((o.friendOf & bit) ? 0x34 : 0x35), static_cast<std::uint8_t>(code),
                                    static_cast<std::uint8_t>(code >> 8)},
@@ -1307,7 +1317,7 @@ void GameHost::updatePlayer(HostedPlayer& p)
         }
         // The immobile in view that changed send their state (spriteState); no wall check for them.
         if ((o.classes & 0x400000u) && !(o.classes & 0x40000000u)) {  // (Immobile, not ClientPredict)
-            if (inView && (o.syncMask & bit)) {
+            if (o.syncMask & bit) {
                 spriteState(o);
             }
             continue;
@@ -1316,9 +1326,6 @@ void GameHost::updatePlayer(HostedPlayer& p)
         // (0x40000000).
         const bool streamed = (o.classes & (0x100000u | 0x200000u)) && !(o.classes & 0x40000000u);
         if (!streamed) {
-            continue;
-        }
-        if (!inView) {
             continue;
         }
         const bool known = p.knows.contains(extent);
@@ -1528,7 +1535,8 @@ void GameHost::updatePlayer(HostedPlayer& p)
     }
     // The stream gets what's left of a 1000-byte datagram after the timestamp and the notices.
     std::vector<bool>& written = scratch.written;
-    appendUpdateStream(payload, self, others, p.aliases, frame, 1000 - payload.size() - notices.size() - exact.size(), written, scratch.used);
+    const std::size_t taken = payload.size() + notices.size() + exact.size();
+    appendUpdateStream(payload, self, others, p.aliases, frame, taken < 1000 ? 1000 - taken : 0, written, scratch.used);
     // A record the stream had no room for wasn't taken: still owed to the player and not known by
     // it, as netSendObjects2Plr leaves an object whose record the update list refused (its
     // needSync bit set, its known bit not), so it goes in a later update. (Taken as sent, a
@@ -1552,15 +1560,30 @@ void GameHost::updatePlayer(HostedPlayer& p)
     }
     append(payload, notices);
     append(payload, exact);
-    transport_.sendUnreliable(p.peer, payload);
+    if (!transport_.sendUnreliable(p.peer, payload)) {
+        // (No room for the datagram: none of its records went.)
+        for (const auto& [o, wasKnown] : recordOf) {
+            o->syncMask |= bit;
+            if (!wasKnown) {
+                p.knows.erase(o->extent);
+                o->knownBy &= ~bit;
+            }
+        }
+    }
 }
 
 // A packet from a player: CLIENT_ACCEPT is a join; anything else is read as game messages back
 // to back, each handled by its opcode.
 void GameHost::onPayload(std::uint8_t peer, std::span<const std::uint8_t> bytes)
 {
-    // (SrvNet_OnPacket) Any packet, an empty one too, is word from it.
+    // (SrvNet_OnPacket) Any packet, an empty one too, is word from it. (noxcpp: but one that
+    // isn't ready and sent only what's ignored till then, below: a client that never readies
+    // can't keep itself in with a flood of them.)
+    std::optional<std::uint32_t> heardBefore;
     if (const auto it = players_.find(peer); it != players_.end()) {
+        if (!it->second.ready) {
+            heardBefore = it->second.heardAt;
+        }
         it->second.heardAt = server_.clock().frame();
     }
     if (bytes.empty()) {
@@ -1584,16 +1607,34 @@ void GameHost::onPayload(std::uint8_t peer, std::span<const std::uint8_t> bytes)
     // removal later forgot slot 0's objects and told everyone net code 0 quit. Its join's serial
     // tells it from such a blank one.
     const std::uint32_t joinSerial = sender->second.joinSerial;
+    // (noxcpp) Whether a message of the packet was one taken (not one ignored before the ready):
+    // none, and the packet isn't word from it (heardBefore).
+    bool taken = false;
+    const auto unheard = [&] {
+        if (const auto it = players_.find(peer); heardBefore && !taken && it != players_.end() && it->second.joinSerial == joinSerial) {
+            it->second.heardAt = *heardBefore;
+        }
+    };
     // Game messages back to back (SrvNet_OnPacket's loop); stop at one we can't size.
     std::size_t off = 0;
     while (off < bytes.size()) {
         const auto rest = bytes.subspan(off);
         const std::size_t size = net::messageSize(rest, net::Direction::ClientToServer);
         if (size == 0 || size == net::kVariableSize) {
+            unheard();
             return;
         }
         const auto m = rest.first(size);
-        switch (static_cast<net::Op>(m[0])) {
+        // (noxcpp) Before its CLIENT_READY a player's asks for the timer and for a book's contents
+        // are ignored (each answer waits in its important queue till then, so a client that never
+        // readies could grow it for good; its client asks again once it's in), and INCOMING_CLIENT
+        // is taken once a join (each one sends the whole world again).
+        const auto kind = static_cast<net::Op>(m[0]);
+        const HostedPlayer& from = players_[peer];
+        const bool ignored = ((kind == net::Op::RequestTimerStatus || kind == net::Op::InfoBookData) && !from.ready) ||
+                             (kind == net::Op::IncomingClient && from.joined);
+        taken = taken || !ignored;
+        switch (ignored ? net::Op{} : kind) {
         case net::Op::RequestMap: // (map_send.cpp)
             onRequestMap(peer);
             break;
@@ -1716,6 +1757,7 @@ void GameHost::onPayload(std::uint8_t peer, std::span<const std::uint8_t> bytes)
         }
         off += size;
     }
+    unheard();
 }
 
 // onPayload's handlers, in its switch's order: each takes one game message, `m`, of the size
@@ -1864,7 +1906,11 @@ void GameHost::onTrySpell(std::uint8_t peer, std::span<const std::uint8_t> m)
 
 void GameHost::onTryAbility(std::uint8_t peer, std::span<const std::uint8_t> m)
 {
-    if (ServerObject* unit = server_.world().byExtent(players_[peer].extent); unit && unit->player && players_[peer].ready) {
+    // (SrvNet_OnPacket 0x7A) Not in a chat game (game flag 0x80), nor an observer's (status & 3).
+    // (noxcpp: nor one held out of play, Options::stockRefusal.)
+    ServerObject* unit = server_.world().byExtent(players_[peer].extent);
+    if (unit && unit->player && players_[peer].ready && !(server_.world().gameFlags & GameFlag::Chat) && !(unit->player->statusFlags & 3u) &&
+        !heldOutPeer(peer)) {
         server_.tryAbility(*unit, m[1]);
     }
 }
@@ -2191,6 +2237,9 @@ void GameHost::dataSendFrame()
 void GameHost::onClientReady(std::uint8_t peer)
 {
     players_[peer].ready = true;
+    if (!players_[peer].firstReadyMs) {
+        players_[peer].firstReadyMs = nowMs_; // (noxcpp: a solo game's guest's character file's time from here)
+    }
     // (SrvNet_OnClientReady) Its status 0x10, ready (the magic walls are sent it
     // from now); in a network game but a chat one, 5 s invulnerable.
     if (ServerObject* unit = server_.world().byExtent(players_[peer].extent); unit && unit->player) {
@@ -2415,9 +2464,9 @@ void GameHost::onIncomingClient(std::uint8_t peer)
             continue;
         }
         sendImportant(peer, teamMessage(world, t));
-        for (const auto& [extent, o] : world.objects()) {
-            if (o.player && inTeam(world, o, t.id)) {
-                sendImportant(peer, teamMemberMessage(t, o));
+        for (const ServerObject* o : world.playerUnits()) {
+            if (inTeam(world, *o, t.id)) {
+                sendImportant(peer, teamMemberMessage(t, *o));
             }
         }
     }
@@ -2662,6 +2711,13 @@ void GameHost::join(std::uint8_t peer, std::span<const std::uint8_t> bytes)
         }
         p.slot = free;
     }
+    // (Plr_CreateFromJoinData) A class the game refuses (the Game page's, a mode's) isn't made but
+    // for the host's own player: its join data's own class, whatever the lobby was told
+    // (TRY_JOIN's check is only the lobby's, and a client may skip it).
+    if (!isHostPlayer(p) && access_.restrictedClasses != 0 && (access_.restrictedClasses & static_cast<std::uint8_t>(1u << (ownClass & 0x1Fu))) != 0) {
+        transport_.close(peer);
+        return;
+    }
     // The view the client draws (Plr_CreateFromJoinData: half its screen size).
     if (accept.screenWidth > 0 && accept.screenHeight > 0) {
         p.viewHalfWidth = static_cast<float>(accept.screenWidth / 2);
@@ -2691,6 +2747,7 @@ void GameHost::join(std::uint8_t peer, std::span<const std::uint8_t> bytes)
     unit.player->viewHalfWidth = p.viewHalfWidth;
     unit.player->viewHalfHeight = p.viewHalfHeight;
     unit.player->index = p.slot;
+    unit.player->hostOwn = isHostPlayer(p); // (the exe's player 0x1F: GetHost's, solo.hpp hostPlayer)
     unit.player->name = joinName; // (noxcpp: as Unicode)
     unit.player->info = p.info; // (the join's PlayerInfo, the .plr's Attrib)
     unit.player->ownClass = ownClass;
@@ -2718,6 +2775,19 @@ void GameHost::join(std::uint8_t peer, std::span<const std::uint8_t> bytes)
     // (Plr_CreateFromJoinData: made at (2944, 2944), the new things' pass at once,
     // unitsNewAddToList, then Obj_SetPosition: relinked where it starts.)
     queueNewObjects(server_.world());
+    // The host's own player (the exe's 0x1F) is made before the game's first map is read, so the
+    // map's things all join the updatable list ahead of it (each at the head), as everything made
+    // later does, and a map change keeps it behind the new map's things: it updates after them
+    // every frame. (A trigger's handler that pushes it runs before its own update then, and a
+    // jump's push replaces that push: no push while it jumps.) Ours joins with the map up, at the
+    // head: put behind all that's on the list. A guest joins after the map, at the head, as in the
+    // game.
+    if (isHostPlayer(p) && server_.world().grid().updatable(unit)) {
+        MapGrid& grid = server_.world().grid();
+        grid.removeUpdatable(unit);
+        ServerObject* const host = &unit;
+        grid.appendUpdatable(std::span(&host, 1));
+    }
     unit.x = unit.frameStartX = unit.newX = x;
     unit.y = unit.frameStartY = unit.newY = y;
     server_.world().gridRelink(unit, x, y);
@@ -2743,7 +2813,7 @@ void GameHost::join(std::uint8_t peer, std::span<const std::uint8_t> bytes)
     const std::uint32_t frame = server_.clock().frame();
     // (Plr_CreateFromJoinData, after the protected values) SrvNet_SendRateChange: MSG_RATE_CHANGE
     // {0xEC, the rate} (Net_QueueImportantSeq, onlyJoined 1): its first important message.
-    p.pending.push_back({{static_cast<std::uint8_t>(net::Op::RateChange), static_cast<std::uint8_t>(netRate_)}, true});
+    hold(p, {static_cast<std::uint8_t>(net::Op::RateChange), static_cast<std::uint8_t>(netRate_)}, true);
 
     // The join sequence (SrvNet_SendJoinSequence), the first five in one reliable packet, then USE_MAP; its
     // GAME_SETTINGS from slot 0 as the slot's refresh leaves it.
@@ -2978,6 +3048,7 @@ void GameHost::endSession()
 // world (what it held dropped), and everyone told it quit.
 void GameHost::leave(std::uint8_t peer)
 {
+    characterTaken_.erase(peer); // (noxcpp: the next connection on the stream brings its own)
     const auto it = players_.find(peer);
     if (it == players_.end()) {
         return;
@@ -3085,6 +3156,23 @@ void GameHost::onFile(const Xfers::Received& file)
     if (!unit || !unit->player) {
         return;
     }
+    // (noxcpp: a solo game's guest, a co-op campaign's) Its own character is taken once a
+    // connection, as it comes in (till kGuestCharacterMs after its first ready: a co-op guest sends
+    // it as the host greets it), and read as a quest's read checks one (GuestChecks); a later one
+    // is ignored. (The exe's solo game has no remote guests; its network game reads its sections
+    // with the network's rules, which take none of this.)
+    const HostedPlayer& sender = players_[file.peer];
+    const bool guest = soloGuest(sender);
+    if (guest) {
+        const bool late = sender.firstReadyMs && nowMs_ - *sender.firstReadyMs > kGuestCharacterMs;
+        if (late || characterTaken_.contains(file.peer)) {
+            content::writeContentPackLog("host: a character file from \"" + sender.name + "\" ignored (" +
+                                         (late ? "sent too long after it came in" : "one was taken already") + ")");
+            return;
+        }
+        characterTaken_.insert(file.peer);
+    }
+    const GuestChecks checks{access_.restrictedClasses};
     bool drop = false;
     Fight f = server_.fight();
     // (noxcpp: a solo game's guest brings its character, not its game: GameData stays the host's;
@@ -3095,7 +3183,10 @@ void GameHost::onFile(const Xfers::Received& file)
         if (const std::uint32_t told = clientFlags(file.peer); told != server_.world().gameFlags) {
             as.emplace(server_.world(), told);
         }
-        loaded = loadSentPlayerData(f, *unit, file.data, &drop, soloGuest(players_[file.peer]));
+        loaded = loadSentPlayerData(f, *unit, file.data, &drop, guest, guest ? &checks : nullptr);
+        if (guest && !loaded) {
+            content::writeContentPackLog("host: the character file from \"" + players_[file.peer].name + "\" refused");
+        }
         if (as) {
             as.reset();
             if (loaded) {
@@ -3229,7 +3320,8 @@ void GameHost::onVote(std::uint8_t peer, std::span<const std::uint8_t> m)
 {
     World& world = server_.world();
     ServerObject* voter = world.byExtent(players_[peer].extent);
-    if (!voter || !voter->player || m.size() < 2) {
+    // (noxcpp: a stock player held out of play has no say, Options::stockRefusal)
+    if (!voter || !voter->player || m.size() < 2 || heldOutPeer(peer)) {
         return;
     }
     // (SrvNet_OnPacket's MSG_VOTE: 0 cast a kick (in a quest the quest's, kind 3), 1 cast kind 1,
@@ -3282,7 +3374,8 @@ void GameHost::onVote(std::uint8_t peer, std::span<const std::uint8_t> m)
             break;
         }
     }
-    ServerObject* unit = target ? world.byExtent(target->extent) : nullptr;
+    // (The kick vote's and the quest kick's: never the host's own player, index 0x1F.)
+    ServerObject* unit = target && !isHostPlayer(*target) ? world.byExtent(target->extent) : nullptr;
     if (!unit || unit == voter) {
         return;
     }
@@ -3335,6 +3428,46 @@ void GameHost::onVote(std::uint8_t peer, std::span<const std::uint8_t> m)
     }
 }
 
+bool GameHost::heldOutPeer(std::uint8_t peer)
+{
+    if (refused_.contains(peer)) {
+        return true;
+    }
+    const auto it = players_.find(peer);
+    const ServerObject* unit = it != players_.end() ? server_.world().byExtent(it->second.extent) : nullptr;
+    return unit && unit->player && unit->player->heldOut;
+}
+
+bool GameHost::heldOutUnit(const ServerObject& unit) const
+{
+    return (unit.player && unit.player->heldOut) || refusedUnit(unit.extent);
+}
+
+int GameHost::voteCount(bool questOnly, bool teamOnly, std::uint8_t team)
+{
+    // (questPlayers' walk, and voteUptate's: the players a walk of every object finds)
+    int n = 0;
+    for (const ServerObject* o : server_.world().playerUnits()) {
+        if (!o->player || o->gone() || heldOutUnit(*o)) {
+            continue;
+        }
+        if (questOnly ? o->player->questActive == 1 : (!teamOnly || (o->team != 0 && o->team == team))) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+bool GameHost::hostUnit(std::uint32_t extent) const
+{
+    for (const auto& [peer, p] : players_) {
+        if (p.extent == extent && isHostPlayer(p)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void GameHost::updateVotes()
 {
     World& world = server_.world();
@@ -3344,8 +3477,8 @@ void GameHost::updateVotes()
         Vote& v = votes_[i];
         if (v.kind == 2) {
             // everyone in the quest has voted: each respawned (Plr_Respawn), stage 0
-            // and the next quest map (getQuestMapFile, mapLoad).
-            if (questPlayers(world) <= v.votes) {
+            // and the next quest map (getQuestMapFile, mapLoad). (noxcpp: those held out not counted.)
+            if (voteCount(true, false, 0) <= v.votes) {
                 Fight f = server_.fight();
                 // (Plr_GetFirstUnit's order, the players' index: each respawn picks its start.)
                 for (ServerObject* o : playersInOrder(world, [](const ServerObject& u) { return !u.gone(); })) {
@@ -3369,12 +3502,12 @@ void GameHost::updateVotes()
             // all of them but one and at least 2: its save and out, its name kept
             // out 15 minutes. Fewer than two in the quest: the vote's over.
             ServerObject* unit = world.byExtent(v.target);
-            if (!unit || !unit->player || unit->gone() || unit->player->questActive == 0) {
+            if (!unit || !unit->player || unit->gone() || unit->player->questActive == 0 || hostUnit(v.target)) {
                 endVote(i);
                 continue;
             }
             if (v.votes < v.needed) {
-                const int in = questPlayers(world);
+                const int in = voteCount(true, false, 0);
                 if (in < 2) {
                     endVote(i);
                     continue;
@@ -3396,15 +3529,12 @@ void GameHost::updateVotes()
             continue;
         }
         ServerObject* unit = world.byExtent(v.target);
-        bool done = !unit;
-        if (unit) {
-            // enough, or (two or more) all but one of the players (its team's).
-            int players = 0;
-            for (const ServerObject* o : world.playerUnits()) { // (those a walk of every object finds)
-                if (o->player && !o->gone() && (!v.team || (o->team != 0 && o->team == unit->team))) {
-                    ++players;
-                }
-            }
+        // (noxcpp: never the host's own player, whatever started the vote)
+        bool done = !unit || hostUnit(v.target);
+        if (!done) {
+            // enough, or (two or more) all but one of the players (its team's). (noxcpp: those held
+            // out not counted.)
+            const int players = voteCount(false, v.team, unit->team);
             if (v.needed <= v.votes || (players - 1 <= v.votes && 1 < v.votes)) {
                 // (noxcpp: the kick's leave() ends every vote it leaves without a voter, so the list
                 // may shrink under `i` and `v`: this vote and those still to look at are found again
@@ -3618,23 +3748,11 @@ GameHost::HostSwitches GameHost::hostSwitches()
     return s;
 }
 
-namespace {
-
-/// Compared in the "C" locale: equal but for the case of A-Z.
-template <typename S>
-bool sameIgnoringCase(const S& a, const S& b)
-{
-    const auto fold = [](auto c) { return (c >= 'A' && c <= 'Z') ? static_cast<decltype(c)>(c + 0x20) : c; };
-    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), [&](auto x, auto y) { return fold(x) == fold(y); });
-}
-
-} // namespace
-
 void GameHost::setServerName(const std::string& name)
 {
     // gameSetServername: 15 letters at most; the same but for case, kept as it was.
     const std::string n = strings::fitWire8(name, 15); // (15 bytes as the wire carries them)
-    if (!n.empty() && !sameIgnoringCase(n, options_.serverName)) {
+    if (!n.empty() && !util::sameButAsciiCase(n, options_.serverName)) {
         options_.serverName = n;
         settingsChanged_ = true;
     }
@@ -3715,10 +3833,11 @@ void GameHost::sendSubstep()
         const std::uint32_t frame = server_.clock().frame();
         // MSG_NOXCPP_SUBSTEP: {op, substep, substeps a frame, count, u16 frame}, then {u16 code, u16 x,
         // u16 y} for each object.
-        std::vector<std::uint8_t> m0 = {static_cast<std::uint8_t>(net::Op::NoxcppSubstep), static_cast<std::uint8_t>(k),
-                                        static_cast<std::uint8_t>(m), 0, static_cast<std::uint8_t>(frame),
-                                        static_cast<std::uint8_t>(frame >> 8)};
-        std::vector<std::uint8_t> msg = m0;
+        const std::array<std::uint8_t, 6> header = {static_cast<std::uint8_t>(net::Op::NoxcppSubstep), static_cast<std::uint8_t>(k),
+                                                    static_cast<std::uint8_t>(m), 0, static_cast<std::uint8_t>(frame),
+                                                    static_cast<std::uint8_t>(frame >> 8)};
+        std::vector<std::uint8_t>& msg = updateScratch_.substep; // (its storage kept: this runs up to 120 times a second a client)
+        msg.assign(header.begin(), header.end());
         // One goes each substep even with nothing moving (the header alone): the client's clock
         // is fitted to them, and gaps would put it back to the frame's rate.
         bool sent = false;
@@ -3728,23 +3847,15 @@ void GameHost::sendSubstep()
                 transport_.flushUnreliable(peer);
                 sent = true;
             }
-            msg = m0;
+            msg.assign(header.begin(), header.end());
         };
-        // Its own unit first (the update stream's header carries it, not its known objects), then
-        // what it knows.
-        std::vector<std::uint32_t> extents{p.extent};
-        for (const std::uint32_t e : p.knows) {
-            if (e != p.extent) {
-                extents.push_back(e);
-            }
-        }
-        for (const std::uint32_t extent : extents) {
+        const auto carried = [&](std::uint32_t extent) {
             const ServerObject* o = world.byExtent(extent);
             // (Those moving, or carried off their frame's place: a player setting off from standing
             // has no motion yet, its frame's push to come: predictedFrameMove.)
             if (!o || o->priority != Priority::High || o->gone() || o->holder != 0 ||
                 (o->vx == 0 && o->vy == 0 && o->x == o->frameStartX && o->y == o->frameStartY)) {
-                continue;
+                return;
             }
             // (positions as the update stream truncates them: the FPU's chop mode)
             const auto x = static_cast<std::uint16_t>(static_cast<std::int32_t>(o->x));
@@ -3753,6 +3864,14 @@ void GameHost::sendSubstep()
                                    static_cast<std::uint8_t>(x >> 8), static_cast<std::uint8_t>(y), static_cast<std::uint8_t>(y >> 8)});
             if (++msg[3] == 100) {  // (at most 100 objects a datagram)
                 flush(false);
+            }
+        };
+        // Its own unit first (the update stream's header carries it, not its known objects), then
+        // what it knows.
+        carried(p.extent);
+        for (const std::uint32_t e : p.knows) {
+            if (e != p.extent) {
+                carried(e);
             }
         }
         flush(true);
@@ -4163,7 +4282,7 @@ void GameHost::renameTeam(std::uint8_t team, const std::string& name)
     ServerTeam* t = teamById(world, team);
     const std::u16string wide = strings::fromUtf8(name);
     if (!t || wide.empty() ||
-        std::ranges::any_of(world.teams, [&](const ServerTeam& o) { return o.active && sameIgnoringCase(o.name, wide); })) {
+        std::ranges::any_of(world.teams, [&](const ServerTeam& o) { return o.active && util::sameButAsciiCase(o.name, wide); })) {
         return; // (a team has it, by _wcsicmp)
     }
     server::renameTeam(world, *t, wide);
@@ -4202,7 +4321,7 @@ void GameHost::applyServerSettings(const ServerSettings& s)
         out.other = readRules(at, std::nullopt, 3, s.mode ? s.mode : world.gameFlags, things_).other;
         writeRules(at, "user.rul", out, s.mode ? s.mode : world.gameFlags, things_, world.wolGame);
     }
-    if (!sameIgnoringCase(map, mapPath_.stem().string())) {
+    if (!util::sameButAsciiCase(map, mapPath_.stem().string())) {
         nextMap(map);
     } else if (s.rules) {
         loadRules(); // (the same map: its rules read into slot 0)
@@ -4430,6 +4549,10 @@ void GameHost::loadNextMap()
     for (auto& [peer, p] : players_) {
         p.ready = false;
         std::erase_if(p.pending, [](const HostedPlayer::Held& h) { return !h.bytes.empty() && h.bytes[0] > 0x30 && h.bytes[0] < 0x34; });
+        p.pendingBytes = 0;
+        for (const HostedPlayer::Held& h : p.pending) {
+            p.pendingBytes += h.bytes.size();
+        }
     }
     const auto forward = [&](bool respawns) {
         for (const auto& b : server_.world().broadcasts()) {
@@ -4442,7 +4565,7 @@ void GameHost::loadNextMap()
             }
             for (auto& [peer, p] : players_) {
                 if (b.to == p.extent || (b.to == 0 && p.joined)) {
-                    p.pending.push_back({b.bytes, false});
+                    hold(p, b.bytes, false);
                 }
             }
         }
@@ -4504,7 +4627,7 @@ void GameHost::sendImportant(std::uint8_t peer, std::vector<std::uint8_t> bytes,
         return;
     }
     if (!it->second.ready) {
-        it->second.pending.push_back({std::move(bytes), onlyJoined});
+        hold(it->second, std::move(bytes), onlyJoined);
         return;
     }
     if (!onlyJoined || it->second.joined) {
@@ -4525,16 +4648,54 @@ void GameHost::sendImportantToAll(std::span<const std::uint8_t> bytes, bool only
                 transport_.sendReliable(peer, m);
             }
         } else if (p.joined) {
-            p.pending.push_back({std::vector<std::uint8_t>(m.begin(), m.end()), onlyJoined});
+            hold(p, std::vector<std::uint8_t>(m.begin(), m.end()), onlyJoined);
+        }
+    }
+}
+
+void GameHost::hold(HostedPlayer& p, std::vector<std::uint8_t> bytes, bool onlyJoined)
+{
+    p.pendingBytes += bytes.size();
+    p.pending.push_back({std::move(bytes), onlyJoined});
+    if ((p.pending.size() > kMaxHeld || p.pendingBytes > kMaxHeldBytes) && std::ranges::find(overflowed_, p.peer) == overflowed_.end()) {
+        overflowed_.push_back(p.peer);
+    }
+}
+
+void GameHost::closeOverflowed()
+{
+    // (noxcpp) Let go as a silent player is (no kick notice: its client is told nothing it would
+    // read before its ready anyway).
+    for (const std::uint8_t peer : std::exchange(overflowed_, {})) {
+        const auto it = players_.find(peer);
+        if (it == players_.end() || isHostPlayer(it->second)) {
+            continue;
+        }
+        if (it->second.pending.size() > kMaxHeld || it->second.pendingBytes > kMaxHeldBytes) {
+            content::writeContentPackLog("host: \"" + it->second.name + "\" let go: " + std::to_string(it->second.pending.size()) +
+                                         " important messages (" + std::to_string(it->second.pendingBytes) +
+                                         " bytes) held for it before its ready");
+            disconnect(peer, 3);
         }
     }
 }
 
 void GameHost::releasePending(HostedPlayer& p)
 {
+    p.pendingBytes = 0;
     for (const auto& h : std::exchange(p.pending, {})) {
         if (!h.onlyJoined || p.joined) {
             secondaryTellQueued(p, h.bytes, transport_.sendReliable(p.peer, h.bytes)); // (noxcpp: a read's tell's packet)
+        }
+    }
+}
+
+void GameHost::setHostPeer(std::optional<net::Endpoint> at)
+{
+    hostPeerAt_ = at;
+    for (auto& [peer, p] : players_) {
+        if (ServerObject* unit = server_.world().byExtent(p.extent); unit && unit->player) {
+            unit->player->hostOwn = isHostPlayer(p);
         }
     }
 }
@@ -4548,6 +4709,41 @@ bool GameHost::isHostPlayer(const HostedPlayer& p) const
     }
     const auto at = hostPeerAt_ ? transport_.endpointOf(p.peer) : std::nullopt;
     return at && *at == *hostPeerAt_;
+}
+
+void GameHost::setHostView(int width, int height)
+{
+    if (width <= 0 || height <= 0) {
+        return;
+    }
+    for (auto& [peer, p] : players_) {
+        if (!isHostPlayer(p)) {
+            continue;
+        }
+        p.viewHalfWidth = static_cast<float>(width / 2);
+        p.viewHalfHeight = static_cast<float>(height / 2);
+        if (ServerObject* unit = server_.world().byExtent(p.extent); unit && unit->player) {
+            unit->player->viewHalfWidth = p.viewHalfWidth;
+            unit->player->viewHalfHeight = p.viewHalfHeight;
+        }
+    }
+}
+
+bool GameHost::mapStartMayRun() const
+{
+    // The exe's map start (the fade and the invulnerability, MapInitialize, MapEntry) waits for a
+    // player unit, and its host's own player (0x1F) is in before any guest: made before the first
+    // map's load, ready again inside the map change (SrvNet_OnClientReady(0x1F)). So with the
+    // host's own client in the game, its ready starts the map, not a guest's that came first;
+    // without one (a dedicated server), anyone's.
+    bool anyReady = false;
+    for (const auto& [peer, p] : players_) {
+        if (isHostPlayer(p)) {
+            return p.ready;
+        }
+        anyReady = anyReady || p.ready;
+    }
+    return anyReady;
 }
 
 int GameHost::latencyOf(std::uint8_t peer) const
@@ -4974,7 +5170,7 @@ void GameHost::setNetRate(int rate)
                     transport_.sendReliable(peer, m);
                 }
             } else if (p.joined) {
-                p.pending.push_back({m, true});
+                hold(p, m, true);
             }
         }
     }
@@ -5045,16 +5241,6 @@ std::vector<std::string> GameHost::mapsForMode()
     return out;
 }
 
-std::optional<std::string> GameHost::cycleNextPeek()
-{
-    if (!mapCycleOn_ || options_.mapCycle.empty()) {
-        return std::nullopt;
-    }
-    cycle_.load(options_.mapCycle, [&](const std::string& name) { return mapModesOf(name); });
-    MapCycle peek = cycle_; // (the cycle moves on only when it's used: loadNextMap)
-    return peek.next(server_.world().gameFlags, mapPath_.stem().string());
-}
-
 void GameHost::announce(const std::u16string& text)
 {
     // (As the server's other news to the players: held for one still loading, none for one not
@@ -5067,7 +5253,29 @@ void GameHost::announce(const std::u16string& text)
 
 bool GameHost::openVote(MapVote::Kind kind, std::uint8_t caller)
 {
-    std::vector<std::string> maps = MapVote::pick(mapsForMode(), cycleNextPeek(), mapPath_.stem().string(), voteRng_);
+    // The map cycle's maps for the mode; with no cycle, or none in it for the mode, all the server's.
+    const std::string current = mapPath_.stem().string();
+    std::vector<std::string> from;
+    std::optional<std::string> next;
+    // (Options::voteMapsOnly, when it names any, keeps the vote to those, wherever they come from.)
+    const auto keepAllowed = [&] {
+        const auto& only = options_.voteMapsOnly;
+        if (!only.empty()) {
+            std::erase_if(from, [&](const std::string& m) { return std::ranges::none_of(only, [&](const std::string& o) { return util::equalsNoCase(o, m); }); });
+        }
+    };
+    if (mapCycleOn_ && !options_.mapCycle.empty()) {
+        cycle_.load(options_.mapCycle, [&](const std::string& name) { return mapModesOf(name); });
+        from = cycle_.mapsFor(server_.world().gameFlags);
+        keepAllowed();
+        MapCycle peek = cycle_; // (the cycle moves on only when it's used: loadNextMap)
+        next = peek.next(server_.world().gameFlags, current);
+    }
+    if (from.empty()) {
+        from = mapsForMode();
+        keepAllowed();
+    }
+    std::vector<std::string> maps = MapVote::pick(from, next, current, voteRng_);
     if (maps.size() < 2) {
         return false;
     }
@@ -5106,7 +5314,7 @@ void GameHost::sendVoteTo(std::uint8_t peer)
     const std::uint32_t frame = server_.clock().frame();
     const std::uint32_t left = vote_.endsAt() > frame ? (vote_.endsAt() - frame + 29) / 30 : 0;
     transport_.sendReliable(peer, mapvote::openMessage(vote_.kind(), static_cast<std::uint16_t>(left), vote_.candidates()));
-    transport_.sendReliable(peer, mapvote::tallyMessage(vote_.tally(), players_.size(), vote_.choiceOf(peer)));
+    transport_.sendReliable(peer, mapvote::tallyMessage(vote_.tally(), mapVoters(), vote_.choiceOf(peer)));
 }
 
 void GameHost::sendTallies()
@@ -5114,21 +5322,30 @@ void GameHost::sendTallies()
     const std::vector<int> tally = vote_.tally();
     for (auto& [peer, p] : players_) {
         if (inVoteWindow(peer)) {
-            transport_.sendReliable(peer, mapvote::tallyMessage(tally, players_.size(), vote_.choiceOf(peer)));
+            transport_.sendReliable(peer, mapvote::tallyMessage(tally, mapVoters(), vote_.choiceOf(peer)));
         }
     }
 }
 
 void GameHost::castVote(std::uint8_t peer, int choice)
 {
-    if (vote_.vote(peer, choice)) {
+    // (A stock player held out of play has no say: Options::stockRefusal.)
+    if (!heldOutPeer(peer) && vote_.vote(peer, choice)) {
         sendTallies();
     }
+}
+
+std::size_t GameHost::mapVoters()
+{
+    return static_cast<std::size_t>(std::ranges::count_if(players_, [&](const auto& e) { return !heldOutPeer(e.first); }));
 }
 
 void GameHost::callVote(std::uint8_t peer)
 {
     World& world = server_.world();
+    if (heldOutPeer(peer)) {
+        return; // (held out of play: no say)
+    }
     const auto tell = [&](const std::u16string& text) { sendImportant(peer, World::textMessage(text, 0), true); };
     if (!voteAvailable()) {
         return; // (no vote here: the line was only chat, as the stock server has it)
@@ -5145,7 +5362,7 @@ void GameHost::callVote(std::uint8_t peer)
         return;
     }
     if (!openVote(MapVote::Kind::Called, peer)) {
-        tell(u"There's no other map for this game's mode.");
+        tell(u"There aren't enough maps for a vote.");
         return;
     }
     callAgainAt_ = server_.clock().frame() + kCallAgainFrames;
@@ -5174,7 +5391,8 @@ void GameHost::closeVote(std::optional<int> winner)
         return;
     }
     if (kind == MapVote::Kind::EndOfMatch) {
-        announce(u"No map votes: the map cycle's next.");
+        const bool cycled = mapCycleOn_ && !options_.mapCycle.empty() && MapCycle(cycle_).next(server_.world().gameFlags, mapPath_.stem().string());
+        announce(cycled ? u"No map votes: the map cycle's next." : u"No map votes: the same map again.");
     } else {
         announce(u"The map vote failed.");
     }
@@ -5299,7 +5517,8 @@ void GameHost::voteFrame()
     } else if (!votedThisMatch_ && !vote_.active() && options_.mapVote && world.network() && !world.quest() &&
                !(world.gameFlags & GameFlag::Chat)) {
         votedThisMatch_ = true;
-        if (openVote(MapVote::Kind::EndOfMatch, 0)) {
+        // (By itself only with the map cycle on: off, the same map again unless a player calls a vote.)
+        if (mapCycleOn_ && openVote(MapVote::Kind::EndOfMatch, 0)) {
             server_.holdGameOver(vote_.endsAt()); // (its wait to the vote's end)
         }
     }
@@ -5307,13 +5526,13 @@ void GameHost::voteFrame()
         return;
     }
     if (vote_.kind() == MapVote::Kind::Called) {
-        if (const auto w = vote_.winner(players_.size())) {
+        if (const auto w = vote_.winner(mapVoters())) {
             closeVote(w); // (a majority already)
             return;
         }
     }
     if (vote_.endsAt() <= frame) {
-        closeVote(vote_.winner(players_.size()));
+        closeVote(vote_.winner(mapVoters()));
     }
 }
 

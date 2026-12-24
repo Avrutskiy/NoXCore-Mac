@@ -672,6 +672,7 @@ menuicon_add = MENUICON이 있는 타입만 저장 파일에 남습니다. 새�
 menuicon_remove = MENUICON이 있는 타입만 저장 파일에 남습니다. 뺄 수 없습니다.
 monster_not_type = monster.patch: {name}은(는) thing.bin 타입이 아니므로 거부됨(원작 게임은 이 때문에 모든 몬스터를 잃게 됩니다)
 new_left_out = thing.patch: NEW {name}: {why}(제외됨)
+no_copy = {file}의 사본을 남길 수 없습니다
 no_draw = 팩은 DRAW(애니메이션 데이터)를 바꾸지 않습니다.
 no_like_type = 본뜰 타입 {name}이(가) 없습니다
 no_like_type_sentence = 본뜰 타입 {name}이(가) 없습니다.
@@ -1392,6 +1393,10 @@ label = extent 재정렬
 help = 메인 메뉴로 돌아갑니다(저장하지 않은 변경 사항은 확인함). 세션을 호스팅 중이면 모두의 세션이 끝납니다(먼저 확인함). 다른 사람의 세션에서는 그 게임이 앞으로 나옵니다.
 label = 에디터 닫기
 
+[editor.cmd.file.move_to_maps]
+help = 내 폴더에 둔 맵이 완성되었을 때: Nox 맵 폴더에 저장하고 내 폴더에서는 제거합니다.
+label = Nox 맵으로 이동...
+
 [editor.cmd.file.new]
 help = 새 맵: 바닥 크기, 기본 바닥, 게임 타입을 정합니다.
 label = 새 맵...
@@ -1405,11 +1410,11 @@ help = 자동 저장이 쓴 마지막 복구 사본을 엽니다(새 이름으�
 label = 자동 저장 열기...
 
 [editor.cmd.file.save]
-help = 맵(.map, .nxz, 에디터의 .nxe)을 maps 폴더에 저장합니다.
+help = 맵(.map, .nxz, 편집기의 .nxe)을 해당 폴더에 저장합니다.
 label = 저장
 
 [editor.cmd.file.save_as]
-help = 새 이름으로 저장합니다. 원본 맵의 이름은 쓸 수 없습니다.
+help = 새 이름으로 또는 다른 폴더에 저장합니다. 기본 맵의 이름은 쓸 수 없습니다.
 label = 다른 이름으로 저장...
 
 [editor.cmd.file.validate]
@@ -1740,6 +1745,10 @@ label = 설계도 오버레이
 [editor.cmd.view.see_through_walls]
 label = 화면 중앙 근처 벽 투명하게
 
+[editor.cmd.view.simple]
+help = 맵의 그래픽과 단순한 도형 사이를 전환합니다.
+label = 간단히 보기
+
 [editor.cmd.view.special_walls]
 help = 비밀 벽은 파랑, 파괴 가능한 벽은 빨강, 창문은 청록.
 label = 특수 벽 색칠
@@ -1996,6 +2005,12 @@ title = 세션을 끝낼까요?
 [editor.dialog.error]
 title = 문제##err
 
+[editor.dialog.move]
+exists = 같은 이름의 맵이 이미 있습니다: 이동하면 바뀝니다.
+move = 이동
+question = {name} 맵을 {maps}에 저장하고 {folder}에서 제거할까요?
+title = Nox 맵으로 이동
+
 [editor.dialog.new_map]
 base_floor = 기본 바닥
 cells = {n} x {n}칸
@@ -2010,14 +2025,20 @@ player_start_help = 멀티플레이 맵에는 PlayerStart가 하나 이상 필�
 title = 새 맵
 
 [editor.dialog.open_map]
+add_folder_help = 내 폴더를 추가합니다: 만드는 중인 맵을 Nox 맵 폴더로 옮길 때까지 게임의 맵 목록에 나오지 않게 여기에 둘 수 있습니다.
 empty = 이 폴더에는 맵이 없습니다.
 filter_maps = Nox 맵
+nox_maps = Nox 맵
+remove_folder = 제거
+remove_folder_help = 이 폴더를 목록에서 뺍니다. 맵은 그대로 남습니다.
 search_hint = 맵 검색
 stock_note = (원본: 새 이름으로 저장됨)
 title = 맵 열기
 
 [editor.dialog.save_as]
+add_folder = 폴더 추가...
 exists = 이 이름의 맵이 있습니다. 저장하면 교체됩니다.
+folder = 폴더
 into = 저장 위치: {folder}
 map_name = 맵 이름
 own_name_bad = "{name}"은(는) 원래 이름으로 저장할 수 없습니다: {why}.
@@ -2245,6 +2266,9 @@ special_walls = 특수 벽 색칠
 special_walls_help = 그려진 맵 위에 비밀 벽은 파랑, 파괴 가능한 벽은 빨강, 창문은 청록으로 표시.
 triggers = 트리거와 발판 상자
 triggers_help = 트리거와 압력판의 영역(크기대로, 45도 회전)을 그 색상으로 표시.
+view_help = 간단히 보기는 그래픽 대신 단순한 도형으로 그립니다. 바닥과 바닥 경계는 단색으로, 벽은 놓인 방향의 선으로(비밀 벽 파랑, 파괴 가능한 벽 빨강, 창문 청록), 오브젝트는 이름이 붙은 원으로 표시합니다.
+view_normal = 보기: 일반
+view_simple = 보기: 간단히
 walls = 벽
 waypoints = 웨이포인트
 
@@ -3156,12 +3180,12 @@ help = 사운드 세트(soundset.bin).
 label = 목소리
 
 [editor.prop.door.current]
-help = 현재 문이 열린 각도(0..31). 닫힌 문은 닫힘 방향과 같습니다.
+help = 지금 문짝이 있는 방향(0..31, 8이 1/4 바퀴): 닫힌 문은 닫힘 방향이고, 다른 값이면 문을 열린 채로 둡니다. 게임은 무언가가 문을 밀 때까지 그대로 둡니다. 밀었다가 놓으면 문은 다시 돌아가 닫힙니다(꺼진 문은 놓인 자리에 그대로 있고, 잠긴 문은 밀 수 없습니다). 밀면 문은 닫힘 방향에서 양쪽으로 최대 12까지 돌아갑니다. 둘 다 설정하는 '방향'을 먼저 정한 뒤 설정하세요.
 label = 현재 각도
 
 [editor.prop.door.direction]
 half = 16(반 바퀴)
-help = 닫혔을 때 문이 달린 방향(0..31, 8이 1/4 바퀴: 모든 원본 문은 0, 8, 16, 24 중 하나). 닫힘 방향과 현재 각도를 함께 설정합니다.
+help = 닫혔을 때 문이 달린 방향: 0..31, 8이 1/4 바퀴. 버튼은 1/4 바퀴 단위로, 문이 출입구를 닫는 방향입니다. 다른 숫자는 문을 비스듬히 둡니다. 밀면 문은 이 방향에서 양쪽으로 최대 12까지 돌아갔다가 되돌아옵니다. 닫힘 방향과 현재 각도를 함께 설정합니다.
 label = 방향
 quarter = 8(1/4 바퀴)
 three_quarters = 24(3/4 바퀴)
@@ -3436,7 +3460,7 @@ outfit_help = 부활 복장의 아이템(퀘스트 상점에서 1에 팔림).
 effectiveness = 효율
 enchantment1 = 인챈트 1
 enchantment2 = 인챈트 2
-help = 이 아이템에 붙을 수 있는 modifier.bin의 수식어(ALLOWED_WEAPONS / ALLOWED_ARMOR). 비우면 없음.
+help = modifier.bin의 수식어: 목록에는 게임이 이 슬롯의 이 아이템에 적용하는 것(효과 또는 색)만 있습니다. 비우면 없음.
 material = 재질
 
 [editor.prop.item.most]
@@ -3813,6 +3837,8 @@ advanced_help = 의미가 일부만 알려진 필드, 또는 게임이 유지하
 browse_strings_help = 게임의 문자열(nox.csf)을 둘러봅니다.
 degrees = 도
 dial_help = 바늘을 드래그하세요(5도 단위, Ctrl: 자유). 0은 동쪽, 1/4 바퀴는 남쪽입니다(월드의 y는 아래로 커짐).
+door_dial_help = 문짝을 끌어 돌리세요. 8방향(4마다)에 맞춰집니다. Ctrl: 32방향 중 아무 곳이나.
+door_turn_help = 32방향 중 아무 방향 (Ctrl+클릭으로 숫자 입력).
 drop_item = 여기에 아이템을 놓으세요
 enum_value = 값 {n}
 filter_hint = 필터
@@ -3824,6 +3850,8 @@ map_name_help = 또는 맵 이름을 입력하세요(maps 폴더에 있는 것. 
 mixed = (여러 값)
 mixed_help = (선택한 오브젝트들의 값이 서로 다릅니다.)
 mixed_types = (여러 타입: 고르면 모두 바뀜)
+mods_show_all = 모든 수식어 보기
+mods_show_all_help = 각 슬롯의 목록에 모든 수식어를 보여 줍니다. 회색: 이 슬롯의 이 아이템에는 효과가 없습니다(그래도 고를 수 있으며, 게임은 불러오지만 여기서는 아무 일도 하지 않습니다). 해제하면 효과가 있는 것만 목록에 나옵니다.
 n_objects = 오브젝트 {n}개
 no_extent = extent {n}인 오브젝트가 없습니다
 no_match = "{filter}"와(과) 일치하는 항목이 없습니다
@@ -4008,6 +4036,7 @@ handler_undefined = {where}이(가) 함수 {name}을(를) 지정하지만, 스�
 handler_undefined_more = {where}이(가) 함수 {name}을(를) 지정하지만, 스크립트에 정의되어 있지 않습니다(외 핸들러 {n}개)
 object_vars_banner = 스크립트가 NoX Core 전용 기능인 오브젝트 변수를 씁니다: 원작 게임은 이 때문에 충돌하며, 이 맵에는 NoX Core 서버가 필요합니다. 에디터 설정에서 꺼져 있으므로 컴파일러가 이를 거부합니다(문제 패널 참고).
 read_only_memory_tricks = 이 맵의 스크립트는 NoX Core가 실행하지 않는 원작 게임의 메모리 트릭을 씁니다(내장 함수 {id}을(를) 호출합니다). 소스는 읽기 전용으로 표시되고 맵의 스크립트는 그대로 유지됩니다.
+read_only_no_source = 이 맵의 스크립트로는 소스를 만들 수 없습니다. 코드는 읽기 전용 주석으로 표시되고 맵은 컴파일된 스크립트를 유지합니다.
 read_only_object_vars = 이 맵의 스크립트는 NoX Core 전용 기능인 오브젝트 변수를 씁니다: 원작 게임은 이 때문에 충돌하며, 이 맵에는 NoX Core 서버가 필요합니다. 에디터 설정에서 꺼져 있으므로 소스는 읽기 전용으로 표시되고 맵의 스크립트는 그대로 유지됩니다. 편집하고 컴파일하려면 "NoX Core 전용 스크립트 기능 허용(오브젝트 변수)"을 켜세요.
 unreadable = 맵의 스크립트를 읽을 수 없습니다: {error}
 
@@ -4103,6 +4132,7 @@ errors[other] = 오류 {n}개, 경고 {warnings}개
 focus_game = 게임으로 포커스
 goto_function = 함수로 이동...
 held = {name} 님이 스크립트를 편집 중입니다: 멈출 때까지 읽기 전용입니다.
+inexact = 정확히 일치하지 않음: 소스를 편집할 때까지 맵은 컴파일된 스크립트를 유지합니다
 not_compiled = 아직 컴파일 안 함
 play = 플레이
 playing = 플레이 중
@@ -4199,6 +4229,7 @@ init_type = {type} {name}을(를) {other}(으)로 초기화할 수 없습니다
 internal_check = 내부 오류: 생성된 코드가 검사를 통과하지 못함: {why}
 label_twice = 레이블 {label}이(가) 두 번 정의되었습니다
 label_unused = 레이블 {label}은(는) 한 번도 쓰이지 않습니다
+load_as_variable = {name}에는 배열이 아닌 변수를 넣어야 합니다
 local_unread = {function}의 지역 변수 {name}은(는) 한 번도 읽히지 않습니다
 many_strings = 문자열 상수 {n}개: 게임의 문자열 1024개 중 실행 중에 만들 문자열이 얼마 남지 않습니다
 must_return = 함수 {name}은(는) {type}을(를) 반환해야 합니다
@@ -4737,6 +4768,8 @@ held_other = 다른 편집자가 편집 중
 layout_loaded = 레이아웃 {name}
 layout_saved = 레이아웃을 {name}(으)로 저장했습니다
 layout_unreadable = 레이아웃 {name}을(를) 읽을 수 없습니다
+moved = {name} 맵을 Nox 맵 폴더로 옮겼습니다
+moved_left = {name} 맵을 Nox 맵 폴더로 옮겼습니다. 일부 파일은 아직 {folder}에 있습니다.
 new_map = 새 맵
 new_map_floor = 새 맵 시작({n} x {n}칸 바닥)
 new_map_no_floor = 새 맵 시작(바닥 없음)
@@ -4893,15 +4926,23 @@ none = (없음)
 add = 추가
 add_help = 타일을 클릭하세요: 아래의 경계가 그 타일의 경계 맨 위에 놓입니다.
 auto = 자동
-auto_help = 클릭하거나 드래그하세요: 타일에 자동 경계를 다시 적용합니다(바닥 도구의 경계 옵션 사용).
+auto_floor = 섞이는 바닥(없음: 겹치는 타일의 바닥):
+auto_help = 클릭하거나 드래그하세요: 아래 경계 세트의 경계를 이웃 쪽 바깥으로, 또는 클릭한 타일 위에 놓습니다. 모양과 방향은 자동으로 고릅니다(구멍에서나 구멍으로는 겹치지 않으며, 바닥 도구의 벽 차단이 켜져 있으면 벽을 넘지 않음).
 custom_count = 직접 편집한 타일 {n}개
 direction = 방향(모양 {n}개, {rows}x{cols}):
+filters_help = 바닥 도구의 설정이기도 합니다: 여기서 고른 바닥은 거기서도 선택됩니다.
 floor = 섞이는 바닥:
 forget = 표시 지우기
+from_rules = 경계 규칙대로
+from_rules_help = 대신 경계 규칙으로 자동 처리: 바닥 우선순위가 어느 바닥이 겹칠지 정하고, 각 쌍에는 기본 맵의 경계가 쓰입니다(바닥 도구의 경계 옵션 사용). 바깥쪽/클릭한 타일 위 선택, 아래의 경계 세트와 바닥은 쓰이지 않습니다.
 heading = 경계
 mark_custom = 직접 편집한 타일 표시
 mark_custom_help = 경계를 직접 바꾼 타일은 브러시의 자동 경계가 건드리지 않습니다(맵의 .nxe에 보관).
 mouse_hint = 우클릭은 마지막 경계 제거(Shift: 세트 전체), Alt+클릭은 하나 가져오기.
+onto = 클릭한 타일 위에
+onto_help = 예전 편집기의 자동 경계: 다른 바닥의 이웃이 모두 클릭한 타일 위로 겹칩니다.
+outward = 바깥쪽
+outward_help = 클릭한 타일의 바닥이 다른 바닥의 이웃 위로 모두 겹칩니다.
 remove = 제거
 remove_help = 타일을 클릭하세요: 마지막 경계가 제거됩니다(Shift: 아래 세트의 모든 경계).
 set = 경계 세트:
@@ -5089,7 +5130,7 @@ breakable = 파괴 가능
 draw = 그리기
 draw_help = 드래그해서 벽을 그립니다. 각 벽은 이웃에 맞춰 방향이 정해집니다(자동 방향). Shift: 스마트 그리기.
 edges = 벽에서 바닥 경계 다시 계산
-edges_help = 벽을 놓거나 제거하면 그 벽에 닿은 바닥 타일의 자동 경계를 다시 계산합니다(벽 차단: 벽을 넘어 겹치는 경계 없음). 직접 편집한 타일은 유지됩니다.
+edges_help = 벽을 놓거나 제거하면 그 벽을 가로지르는 바닥 경계를 경계 규칙대로 다시 만듭니다(벽 차단: 벽을 넘어 겹치는 경계 없음). 단, 양쪽 타일에 규칙이 만든 경계만 있을 때입니다. 다른 방식으로 만든 경계(기본 맵의 경계, 직접 편집한 타일)는 유지됩니다.
 erase = 지우기
 erase_help = 드래그해서 벽을 제거합니다. 이웃의 방향이 다시 맞춰집니다.
 facing = 방향
@@ -5767,6 +5808,7 @@ slain = {n} 처치
 stage = 스테이지 {n}
 
 [options]
+ambient_light = 주변광 {percent}%
 controller = 컨트롤러
 interface_size = HUD x{size}
 language = 언어
@@ -5782,8 +5824,14 @@ windowed = 창 모드
 
 [options.label]
 display = 화면
+lighting = 조명
 smoothing = 움직임 보정
 weather = 날씨 효과
+
+[options.lighting]
+grid = 격자
+pixel = 픽셀 조명
+shadows = 동적 그림자
 
 [options.smoothing]
 match_server = 서버에 맞춤
@@ -5792,28 +5840,37 @@ network = 부드러운 네트워크
 off = 끔
 
 [options.switch]
+auto_ambient = 자동 주변광
 bloom = 블룸
+bounced_light = 반사광
 colour_blind = 색각 이상 색상
 exact_maths = 원작 계산 그대로
 frame_rate = 프레임 레이트
 hd_images = HD 이미지 사용
 hd_spell_fx = HD 효과
 kill_feed = 킬 피드
+light_in_air = 공기 중의 빛
 mouse_accel = Windows 마우스 가속
 original_fonts = 원작 스타일 글꼴
-pixel_light = 픽셀 조명
 record_games = 게임 녹화
+relief = 입체감
+richer_light = 풍부한 빛
 smooth_fx = 부드러운 주문 효과
 subtitles = 자막
+sun_and_moon = 해와 달
 update_check = 업데이트 확인
 vsync = 수직 동기화
 
 [options.tab]
 general = 일반
+lighting = 조명
 more = 기타
 
 [options.tip]
+ambient_light = 동적 그림자에서 등불과 불에서 떨어진 곳을 밝히는\n맵 자체의 빛: 20%부터 전부까지.\n+ 어둡게 하면: 빛, 주문, 그림자가 더 돋보입니다.\n- 어둡게 하면: 빛에서 먼 곳이 잘 보이지 않습니다.\n- 자동 주변광을 켜거나 동적 그림자가 아니면 비활성화됩니다.
+auto_ambient = 밝은 곳을 어둡게 하며, 비춰 줄 등불과 불이 있는 곳일수록\n더 어둡게 합니다. 어두운 곳은 그대로 둡니다.\n주변광 슬라이더 대신 적용됩니다.\n+ 모든 맵에서 빛, 주문, 그림자가 돋보입니다.\n- 빛에서 먼 곳이 잘 보이지 않습니다.\n- 동적 그림자가 아니면 비활성화됩니다.
 bloom = 밝은 효과와 조명 주위에 부드러운 빛 번짐을 더합니다.\n+ 주문과 불이 더 밝게 보입니다.\n- 그래픽 카드의 부담이 조금 늘어납니다.
+bounced_light = 빛이 닿은 바닥에서 다시 퍼져 모퉁이를 돌아가며,\n그 바닥의 색을 띱니다.\n- 동적 그림자가 아니면 비활성화됩니다.
 colour_blind = 팀 색상(이름, 지도 표시, 깃발, 팀 생물 위의 점)과\n지도의 아군·적 점을 적록 색맹과 청황 색맹에서도\n구별되는 색으로 표시합니다.\n내 화면에만 적용: 다른 플레이어는 자신의 색을 봅니다.
 display = 게임 표시 방식: 창으로, 테두리 없는 창으로\n화면을 채워서, 또는 전체 화면으로.
 display_fullscreen = 전체 화면: 화면을 게임이 독점하며, 바탕 화면의\n해상도와 주사율을 씁니다.\n+ 지연 시간이 가장 짧습니다.\n- Alt+Tab을 누르면 화면 모드가 바뀝니다.
@@ -5826,11 +5883,17 @@ hd_spell_fx = 원작의 스프라이트 대신 새로 그린 주문 효과:\n독
 interface_size = 게임의 HUD와 창(막대, 인벤토리, 책, 상점, 대화)을\n원작의 가장 작은 화면이 창에 들어가는 만큼 크게 합니다.\n잘리는 것은 없습니다.\n메뉴는 이미 창을 가득 채웁니다.
 kill_feed = 누가 누구를 무엇으로 처치했는지 화면 위쪽 가운데에\n몇 초 동안 원작처럼 표시합니다.\n끄면: 콘솔에만 표시.
 language = NoX Core와 게임 텍스트의 언어입니다.\n다음 실행부터 적용됩니다.
+light_in_air = 낮게 깔린 안개와 떠다니는 먼지가 빛이 닿는 곳에서\n보입니다.\n- 동적 그림자가 아니면 비활성화됩니다.
+lighting = 빛이 월드를 비추는 방식: 원작의 거친 격자 단위,\n픽셀 단위, 또는 그림자가 있는 픽셀 단위.\n- GPU 렌더러가 없으면 비활성화됩니다.
+lighting_grid = 격자: 원작의 조명으로, 성긴 격자점마다 계산합니다.\n- 빛의 가장자리가 각져 보입니다.
+lighting_pixel = 픽셀 조명: 빛이 모든 픽셀을 비춥니다.\n+ 각진 가장자리 없이 조명이 부드럽습니다.
+lighting_shadows = 동적 그림자: 픽셀 조명이지만 벽과 문이 빛을 막고,\n물체와 생물이 그림자를 드리웁니다.\n+ 빛과 생물이 움직이면 그림자도 돌고 늘어납니다.\n- 원작보다 어두운 곳이 있습니다.\n- 그래픽 카드의 부담이 늘어납니다.
 mouse_accel = 마우스의 원시 이동에 Windows 포인터 속도와 가속(포인터 정확도\n향상)을 적용합니다.\n끄면: 원시 이동만 사용하며 1카운트가 게임 1픽셀로,\n원작이 읽던 방식과 같습니다(마우스 x1.00일 때).
 mouse_speed = 커서 이동 속도: x0.25~x3. x1.00이면 마우스 1카운트가\n커서를 게임 화면 1픽셀만큼 움직이며, 원작과 같습니다.\n게임에 포커스가 있는 동안 커서는 창 안에 머뭅니다.\n원작도 그랬습니다.
 original_fonts = 게임 텍스트를 Nox 스타일 글꼴로 표시합니다: 원작의 글자를\nHD 이미지 사용 시 매끄럽게 그립니다.\n끄면: 책 글꼴인 Caudex와, 부족한 문자는 Noto Sans.
-pixel_light = 조명이 모든 픽셀을 매끄럽게 비춥니다.\n+ 계단 현상 없는 부드러운 조명.\n- 끄면: 원작의 거친 조명 격자.
 record_games = 플레이하는 모든 게임(싱글, 호스트, 참가)을 리플레이로\n녹화하여 멀티플레이 > 리플레이에서 다시 볼 수 있습니다.\nreplays 폴더에 최근 20개가 보관됩니다. 영구 보관하려면\n그곳에서 보관을 누르세요(게임 중에는 F8).\n리플레이에는 게임이 보낸 내용이 채팅까지 담깁니다.
+relief = 생물, 물건, 벽, 바닥을 각 빛이 있는 쪽에서\n픽셀 단위로 비춥니다.\n- 동적 그림자가 아니면 비활성화됩니다.
+richer_light = 불꽃은 따뜻하게, 그늘은 차갑게 보이고, 강한 빛은 원래\n그림보다 밝아지며, 물건과 벽이 바닥에 닿는 곳에\n부드러운 그늘이 생깁니다.\n- 동적 그림자가 아니면 비활성화됩니다.
 smooth_fx = 불꽃, 광선, 빛, 선, 점을 화면 해상도에 맞춰\n매끄럽게 그리고, 연기 폭발은 부드러운 먼지로 그립니다.\n+ 더 깔끔한 불꽃, 광선, 빛.\n- 끄면: 원작의 픽셀 모양.\n독구름과 역장은 HD 효과에 있습니다\n(기타 탭).
 smoothing = 서버의 초당 30회 업데이트 사이의 움직임을 그리는 방식.\n끔: 서버의 초당 30단계 그대로, 내 프레임 레이트로 그림.\n부드러운 이동: 각 단계를 업데이트 사이의 프레임에 나눠 그림.\n부드러운 네트워크: 업데이트 사이의 모든 것을 그림(지연 추가).\n서버에 맞춤: 서버 업데이트를 따름. 솔로 플레이에서는 보통 60 FPS.
 smoothing_match_server = 서버에 맞춤: 싱글 플레이에서는 보통 60 FPS 고정.\n보간 없음. 서버 업데이트가 도착할 때 그리며,\n추가 이동 업데이트(초당 30-120회)도 포함합니다.\n메뉴는 보통 프레임 레이트를 씁니다.
@@ -5838,12 +5901,14 @@ smoothing_movement = 부드러운 이동: 서버가 무언가를 움직이면 �
 smoothing_network = 부드러운 네트워크: 보이는 모든 것을 서버 업데이트\n사이에 부드럽게 그립니다.\n+ 가장 부드러운 화면: 롤플레이, 영상 녹화,\n  친선 서버에 가장 좋습니다.\n- 모든 것이 핑에 더해 약 50ms 늦게 표시됩니다(연결에\n  맞춰 조정됨): 움직이는 대상은 앞을 겨누세요.
 smoothing_off = 끔: 모든 것을 서버가 마지막으로 알려 준 위치에\n초당 30단계로, 추가 지연 없이 그립니다.\n- 30 FPS를 넘으면 단계가 고르지 않게 보일 수 있습니다.
 subtitles = 이야기의 음성 대사를 말하는 동안 화면 아래에\n글로 표시합니다. 대화창이나 말풍선에 이미 보이면\n표시하지 않습니다. 사용하는 언어로 표시됩니다.
+sun_and_moon = 야외에서 맵 자체의 빛이 해나 달처럼 한쪽에서 옵니다:\n긴 그림자와 구름 그늘.\n- 동적 그림자가 아니면 비활성화됩니다.
 tab_general = 자주 쓰는 설정.
+tab_lighting = 게임의 빛이 비추는 방식과 동적 그림자가 더할 수 있는\n효과들입니다. 효과마다 스위치가 있습니다.
 tab_more = 자주 바꾸지 않는 설정: 시야의 부드러운 경계,\n오브젝트 흐리게, HUD, 프레임 레이트 표시, HD 효과,\n호스팅하는 게임의 원작 계산 그대로,\n날씨 효과, 원작 스타일 글꼴, 그리고\n접근성 옵션: 색각 이상 색상, 자막,\n인터페이스와 글자 크기.
 text_size = 세상 위의 글자를 크게 합니다: 이름과 말풍선, 가운데\n메시지, 킬 피드, 콘솔, 툴팁, 자막.\n창 안의 글자는 인터페이스 크기와 함께 커집니다.
 update_check = 시작할 때 NoX Core 사이트에 새 버전(또는 새 HD 이미지)이\n나왔는지 묻고, 업데이트를 제안합니다.\n허락 없이는 아무것도 내려받지 않습니다.\n- 릴리스의 updateloc.txt가 없는 빌드에서는 회색으로 표시됩니다.
 vsync = 프레임이 화면 새로 고침을 기다립니다.\n+ 화면 찢김 없음.\n- 최대 한 번의 새로 고침만큼 지연이 늘어납니다.\n끄면: 컴퓨터가 그릴 수 있는 만큼 프레임을 그립니다.
-weather = MOD 게임이 켜는 비, 눈, 폭풍, 바람을\n월드 위에 그립니다(게임 내용은 바뀌지 않음).\n- GPU 렌더러가 없으면 비활성화됩니다.
+weather = MOD 게임이 켜는 비, 눈, 폭풍, 안개, 바람을\n월드 위에 그립니다(게임 내용은 바뀌지 않음).\n- GPU 렌더러가 없으면 비활성화됩니다.
 weather_off = 끔: 날씨를 그리지 않습니다.
 weather_on = 켬: MOD가 정한 대로 날씨를 그리며, 폭풍에는\n번개가 번쩍입니다.
 weather_reduced = 줄임: 빗방울과 눈송이를 줄이고, 번개를 깜빡임 없이\n부드럽고 은은하게 그립니다.\n+ 느린 그래픽 카드와 눈에 부담이 덜합니다.
@@ -5967,6 +6032,18 @@ no_router = UPnP 공유기를 찾지 못했습니다
 not_connected = UPnP 공유기가 연결되어 있지 않습니다
 refused = 공유기가 매핑을 거부했습니다({why})
 
+[shadow_setup]
+again = HD 이미지 팩이나 게임의 그림이 바뀌었습니다. 그림에 그려진 그림자를 다시 찾으시겠습니까?\n\n시간이 걸릴 수 있습니다.
+cancel = 취소
+failed = 그려진 그림자를 찾지 못했습니다: {why}\n\n그림에 그대로 남겨 둡니다.
+first = 게임의 그림에는 그림자가 함께 그려져 있습니다. 대신 진짜 그림자를 그리려면 NoX Core가 먼저 그것을 찾아야 합니다.\n\n한 번만 하면 되며, 시간이 걸릴 수 있습니다.
+not_now = 나중에
+ok = 확인
+start = 시작
+title = 동적 그림자
+working_game = 동적 그림자로 바꿔 그릴 수 있도록 게임의 그림에 그려진 그림자를 찾는 중입니다.\n\n1분 정도 걸릴 수 있습니다. {percent}% 완료.
+working_hd = 동적 그림자로 바꿔 그릴 수 있도록 HD 이미지 팩의 그림에 그려진 그림자를 찾는 중입니다.\n\n1분 정도 걸릴 수 있습니다. {percent}% 완료.
+
 [update]
 checking = 업데이트 확인 중
 download = 다운로드
@@ -5988,3 +6065,7 @@ title = 업데이트
 title_available = 업데이트 있음
 title_hd = HD 이미지
 unpacking = {name} 압축 푸는 중: {done} MB
+
+[whatsnew]
+patch_notes = 패치 노트
+title = 새로운 소식

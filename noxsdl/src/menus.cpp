@@ -9,6 +9,7 @@
 #include "console.hpp"
 #include "menu_rules.hpp"
 #include "mode_ui.hpp"
+#include "save_list.hpp"
 #include "startup_black.hpp"
 #include "text_fit.hpp"
 #include "wol_screens.hpp"
@@ -148,7 +149,7 @@ Menus::Menus(gui::Resources res, std::filesystem::path gameDir, BrowserScreen& b
     if (gui::Window* loading = background_->find(99)) {
         loading->show(false); // "Loading..." is only for loading a game
     }
-    // Its draw function: the background, then the eyes' lids.
+    // Its draw function: the background, then the eyes.
     background_->draw = [this](gui::Window& w, gui::Painter& p) { drawBackground(w, p); };
     optsBack_ = gui_.load(windowDir_ / "OptsBack.wnd",
                           [this](gui::Window&, int message, gui::Window& from) {
@@ -227,6 +228,7 @@ void Menus::showMainMenu()
     startUpBlack_ = false;   // ((noxcpp) the start-up's black over by now: the legal screen's end)
     reset();
     showLoading(false);
+    logOffWol(); // (Westwood Online left)
     stack_.clear();
     enter(State::MainMenu);
 }
@@ -239,12 +241,12 @@ void Menus::showGameBrowser()
     reset();
     stack_ = {State::MainMenu, State::Online};
     if (wolMode_ && wolLogin_ && !skippedLogin_) {
-        // Out of the chat: logged in again (the connection was let go for the game), its Back the
-        // chat's.
+        // Out of the chat, its Back the chat's; the login still there from before the game (made
+        // again if it was lost meanwhile).
         stack_.push_back(State::Login);
         stack_.push_back(State::Chat);
         if (!wol_) {
-            wol_.emplace(wolLogin_->nick, wolLogin_->password, static_cast<std::uint32_t>(nowMs_));
+            wol_ = std::make_shared<nox::lobby::WolChat>(wolLogin_->nick, wolLogin_->password, static_cast<std::uint32_t>(nowMs_));
         }
     }
     enter(State::Browser);
@@ -254,8 +256,7 @@ void Menus::showJoinWait(std::function<void()> onCancel)
 {
     // The character screen gone, the game list back under the dialog (the join from SelChar's Load
     // or SelColor's Accept destroys their screens: the world window is what shows), not fetched
-    // again; logged off WOL for the join, it isn't logged in again till the list comes back
-    // (showGameBrowser).
+    // again (keepList_).
     nowMs_ = SDL_GetTicks();
     reset();
     stack_ = {State::MainMenu, State::Online};
@@ -995,51 +996,18 @@ void Menus::showLoading(bool on)
 
 void Menus::fillSoloList()
 {
-    // findAutosaves under game flag 0x800: the save menu's list on the screen's
-    // three lists: each of the 14 slots read, a line in each list per slot in its
-    // colour: 510 " ", 511 the date and time, 512 "<name> the <class>" with " - "
-    // and the place its stage names (AUTOSAVE: " " and "Auto Save"); an empty one " " / EmptySlot
-    // / EmptySlot, grey (AUTOSAVE's " " all three); the newest selected in the three. (Its Load
-    // and Delete switches are the save menu's window's: none here, so the buttons stay on.)
+    // findAutosaves under game flag 0x800: the save menu's list on the screen's three lists: each of
+    // the 14 slots read, a line in each list per slot in its colour, the newest selected in the
+    // three. (Its Load and Delete switches are the save menu's window's: none here, so the buttons
+    // stay on.) ((noxcpp) shorter lines than the exe's, each on one row: save_list.hpp.)
     gui::Window* lists = screen_ ? screen_->find(kCharLists) : nullptr;
     gui::Window* dates = screen_ ? screen_->find(kCharKind) : nullptr;
     gui::Window* names = screen_ ? screen_->find(kCharName) : nullptr;
     if (!lists || !dates || !names) {
         return;
     }
-    namespace saves = nox::client::solo_saves;
-    lists->lines.clear();
-    dates->lines.clear();
-    names->lines.clear();
-    lists->selectedLine = dates->selectedLine = names->selectedLine = -1;
-    soloSlots_ = saves::list(soloRoot());
-    const std::string campaign = soloCampaignTitle();
-    for (int i = 0; i < static_cast<int>(soloSlots_.size()); ++i) {
-        const auto& slot = soloSlots_[static_cast<std::size_t>(i)];
-        const nox::gui::Color c = paletteWindowColor(saves::lineColor(slot));
-        if (!slot.exists) {
-            const std::string empty = i == 0 ? " " : gui_.text("EmptySlot", "GUISave.c");
-            lists->lines.push_back({" ", c});
-            dates->lines.push_back({empty, c});
-            names->lines.push_back({empty, c});
-            continue;
-        }
-        const int cls = static_cast<int>(slot.info.characterClass);
-        std::string line = format("GUISave.c:the", {nox::strings::toUtf8(slot.info.name),
-                                                     gui_.text("nox.str:" + std::string(saves::className(cls)))});
-        if (slot.name == "AUTOSAVE") {
-            line += " " + gui_.text("AutoSaveLabel", "GUISave.c");
-        } else {
-            // (noxcpp: a mod's campaign's at the map it was saved on: campaign_text.hpp.)
-            line += " - " + campaignSavePlace(gui_.text(std::string(saves::stageLabel(slot.info.questStage, cls))), slot.info.mapName, campaign);
-        }
-        lists->lines.push_back({" ", c});
-        dates->lines.push_back({saves::whenText(slot.info.time), c});
-        names->lines.push_back({campaignSaveLine(std::move(line), campaign), c}); // (noxcpp: a mod's campaign's title after it)
-    }
-    if (const int newest = saves::latest(soloSlots_); newest != -1) {
-        lists->selectedLine = dates->selectedLine = names->selectedLine = newest;
-    }
+    soloSlots_ = nox::client::solo_saves::list(soloRoot());
+    savelist::fill(gui_, {lists, dates, names}, soloSlots_, soloCampaignTitle());
     markCopies(); // (noxcpp)
     if (dates->selectedLine < 0) {
         // (noxcpp) No saved game left but copies of one (Solo comes here for them): the first slot
@@ -1356,7 +1324,7 @@ void Menus::startLogin()
     }
     // The connection the chat and the game list go on with (WOLAPI's one session).
     wol_.reset();
-    wol_.emplace(pendingLogin_.nick, pendingLogin_.password, static_cast<std::uint32_t>(nowMs_));
+    wol_ = std::make_shared<nox::lobby::WolChat>(pendingLogin_.nick, pendingLogin_.password, static_cast<std::uint32_t>(nowMs_));
     wolLoggingIn_ = true;
     // "Connecting...", with Cancel.
     wolDialog(gui_.text("WolProg.wnd:Connecting"), gui_.text("Wolchat.c:PleaseWait"), 2, {}, [this] {
@@ -1775,50 +1743,17 @@ void Menus::optionsClosed()
     });
 }
 
-void Menus::stepEyes()
-{
-    // The background's draw, a frame (Math_RandIntVisual's picks).
-    const auto rand = [this](int lo, int hi) {
-        eyeSeed_ = eyeSeed_ * 1103515245u + 12345u;
-        return lo + static_cast<int>((eyeSeed_ >> 16) % static_cast<std::uint32_t>(hi - lo + 1));
-    };
-    // Each eye a frame: the wait and rest count down (each frame of rest pushes the wait back to
-    // 60-120); at a spell's end it swaps between open and blinking; while the lid shows, a 24% chance of a rest.
-    for (auto& e : eyes_) {
-        if (e.wait != 0) {
-            --e.wait;
-        }
-        if (e.rest != 0) {
-            --e.rest;
-            e.wait = rand(60, 120);
-        }
-        if (--e.timer == 0) {
-            if (!e.open) {
-                e.open = true;
-                e.timer = rand(e.openMin, e.openMax);
-            } else {
-                e.open = false;
-                e.timer = rand(e.blinkMin, e.blinkMax);
-                e.wait = rand(60, 90);
-            }
-        } else if (!e.open && e.wait == 0 && e.rest == 0 && rand(0, 100) > 75) {
-            e.rest = rand(4, 8);
-        }
-    }
-}
-
 void Menus::drawBackground(gui::Window& w, gui::Painter& p)
 {
-    // MainBG's own image (MenuSystemBG), then each lid that's shut: in a blinking spell and not
-    // waiting.
+    // MainBG's own image (MenuSystemBG), then the eyes that are there and not in a blink.
     const SDL_Point pos = w.screenPos();
     const bool lit = (w.state & gui::kLit) != 0;
     const std::string& image = lit && !w.hiliteImage.empty() ? w.hiliteImage : w.backgroundImage;
     if ((w.status & nox::gui::status::Image) && !image.empty()) {
         p.image(image, pos.x + w.imageOffset.x, pos.y + w.imageOffset.y);
     }
-    for (const auto& e : eyes_) {
-        if (!e.open && e.wait == 0) {
+    for (const auto& e : eyes_.eyes()) {
+        if (e.shown()) {
             p.image(e.image, e.x, e.y);
         }
     }
@@ -1836,7 +1771,7 @@ void Menus::update(std::uint64_t nowMs)
     for (int n = 0; nowMs - eyesStepMs_ >= 33 && n < 30; ++n) {  // at most a second's steps per call
         eyesStepMs_ += 1000 / 30;
         if (!hidden) {
-            stepEyes();
+            eyes_.step();
         }
     }
     if (credits_) {
@@ -2138,13 +2073,7 @@ void Menus::targetFor(const std::string& host)
 
 std::string Menus::fitToList(const std::string& text, const gui::Window& list)
 {
-    // (Measured as the list draws its lines: its font at its share; a line wider than the list
-    // less 7 would wrap there and stand taller than its row in the other lists. A little spare for
-    // the drawing's rounding at other sizes.)
-    gui::Painter measure(nullptr, gui_.resources(), 2.0f, 0.0f, 0.0f);
-    measure.setLargeScale(list.largeScale);
-    const int room = list.rect.w - 7 - 6;
-    return fitText(text, room, [&](const std::string& t) { return measure.textWidth(t, list.largeFont); }, true);
+    return savelist::fit(gui_, text, list);
 }
 
 void Menus::drawCharacterExtras()
@@ -2288,14 +2217,21 @@ void Menus::chooseCharacter(const std::string& host)
 
 void Menus::join(const nox::client::PlayerProfile& profile)
 {
-    if (wol_ && !wolLoggingIn_) {
-        // Logged off WOL first (WOLAPI's connection isn't kept through the game here: a hosted
-        // game posts itself with the same login), the join once the server has closed it.
-        joinAfterLogOff_ = profile;
-        logOffWol();
-        wolDialog(gui_.text("Wolchat.c:PleaseWait"), gui_.text("WolChat.c:LoggingOff"), 0, {});
+    // The WOL login goes on through the game, as WOLAPI's one session does: a hosted game is its
+    // channel on it (XwisHost); a listed one's channel is joined first, the host sent its
+    // TRY_JOIN once XWIS has said we're in.
+    const auto* entry = browser_.entryFor(pendingHost_);
+    if (entry && !entry->game.channel.empty() && enterGameChannel(entry->game.channel)) {
+        joinAfterChannel_ = profile;
+        channelAskedMs_ = SDL_GetTicks();
+        showJoinWait([this] { joinAfterChannel_.reset(); });
         return;
     }
+    joinNow(profile);
+}
+
+void Menus::joinNow(const nox::client::PlayerProfile& profile)
+{
     if (callbacks_.join && !pendingHost_.empty()) {
         // A listed quest game is joined as a quest client (CLIENT_ACCEPT's flags bit 7); our own
         // hosted quest isn't one yet when its client joins (the quest begins after).
@@ -2756,7 +2692,8 @@ std::optional<nox::client::PlayerProfile> Menus::saveNewCharacter()
         if (byte == 0) {
             break;
         }
-        stem.push_back(byte);
+        // (What no file name may hold as a dash: "What?" would make no file at all.)
+        stem.push_back(byte < 0x20 || std::u16string_view(u"\\/:*?\"<>|").find(byte) != std::u16string_view::npos ? u'-' : byte);
     }
     nox::strings::fromWireInPlace(stem);
     std::error_code ec;
@@ -2779,10 +2716,18 @@ std::optional<nox::client::PlayerProfile> Menus::saveNewCharacter()
         return std::nullopt;
     }
     // (A Russian install's path as its game's 8-bit text: path.string() would need Windows' own
-    // code page to hold the Cyrillic.)
-    info.savePath = nox::strings::wireCodepage() == nox::strings::LegacyCodepage::Cp1251
-                        ? nox::strings::utf8ToWire8(reinterpret_cast<const char*>(path.u8string().c_str()))
-                        : path.string();
+    // code page to hold the Cyrillic. Elsewhere the same where that code page lacks a letter:
+    // path.string() throws then.)
+    const auto wirePath = [&path] { return nox::strings::utf8ToWire8(nox::pathUtf8(path)); };
+    if (nox::strings::wireCodepage() == nox::strings::LegacyCodepage::Cp1251) {
+        info.savePath = wirePath();
+    } else {
+        try {
+            info.savePath = path.string();
+        } catch (const std::system_error&) {
+            info.savePath = wirePath();
+        }
+    }
 
     // The client sections, as the exe writes them for a new character: the spell bars (one of
     // the class's starting sets at random, the set picker with 0, from the class screen; for a

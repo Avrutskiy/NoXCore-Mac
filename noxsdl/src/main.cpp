@@ -23,6 +23,8 @@
 // for --menu-clicks, --mouse-script, --pad-script and --screenshot (--startup: anyway); --no-movies plays
 // none, --movie NAME plays movies\NAME first, --no-hd-movies keeps to the VQAs, --hd-dir DIR
 // looks for the HD movies and FFmpeg's DLLs there instead of HDVideo\ beside the exe.
+// What's New (whats_new.hpp) comes over the main menu once after an update, in the start-up the
+// player sees only; --no-whats-new: not this run.
 // The log (log_output.hpp) goes to noxcore-log.txt beside the exe and to stderr. On Windows
 // noxsdl has no console window: -cmd (or --cmd) gives the log one (the terminal it was started
 // from, else a new window); a redirected stderr gets the lines either way.
@@ -40,6 +42,7 @@
 #include <SDL3/SDL_main.h>
 
 #include "app.hpp"
+#include "exe_dir.hpp"
 #include "game_data_swap.hpp"
 #include "backend_hooks.hpp"
 #include "character_play.hpp"
@@ -59,6 +62,7 @@
 #include "new_game.hpp"
 #include "predicted_drop.hpp"
 #include "snapshot_pacing.hpp"
+#include "sound_parts.hpp"
 #include "startup_black.hpp"
 #include "view3d_app.hpp"
 #include "window_density.hpp"
@@ -74,6 +78,7 @@
 #include "noxcore/io/file.hpp"
 #include "noxcore/io/game_dir.hpp"
 #include "noxcore/io/png.hpp"
+#include "noxcore/io/wol_login.hpp"
 #include "noxcore/lobby/listing.hpp"
 #include "noxcore/modes/builtin.hpp"
 #include "noxcore/modes/registry.hpp"
@@ -199,6 +204,7 @@ void syncLiveMap(App& app)
         const bool hold = app.sprites && ((app.sprites->preloading() && !app.hdPlaceholders) || !app.sprites->usingPack());
         app.mapHeldSinceMs = hold ? std::max<std::uint64_t>(1, SDL_GetTicks()) : 0;
         app.effects->clear();
+        app.dynamic.clear();
         app.wallsApplied.reset();
         if (app.minimap) {
             app.minimap->mapLoaded(app.map);
@@ -238,6 +244,7 @@ void holdMap(App& app)
             at.x = pos->x;
             at.y = pos->y;
         }
+        app.view->setWithoutShadows(dynamicShadowsOn(app));
         waiting = (pack ? app.view->prefetchFloor(at, *app.sprites)
                         : app.view->prefetchOriginals(at, *app.sprites, SDL_GetTicksNS() + kOriginalsMs * 1000000)) ||
                   waiting;
@@ -317,6 +324,7 @@ void startMainMenu(App& app)
         app.audio->music(25);
     }
     app.menus->showMainMenu();
+    showWhatsNew(app); // ((noxcpp) after an update, once: whats_new.hpp)
 }
 
 /// game_showLegal (its music, 0xE "title"), then the main menu.
@@ -683,13 +691,13 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             app->noUpdateCheck = true; // ((noxcpp) updater.hpp's check off for this run)
         }
     }
+    readWhatsNewFlags(*app, argc, argv); // ((noxcpp) --no-whats-new; tests: --whats-new)
     // Without --game-dir: NOX_DATA, noxsdl's own folder, the current one, then the installed game
     // (the registry, then the usual GOG / Program Files / Origin folders; io/game_dir.hpp); the
     // folder the build was set up with (NOX_GAME_DIR), if any, is the last resort.
     std::string gameDirReason = "--game-dir";
     if (!opts.gameDirGiven) {
-        const char* base = SDL_GetBasePath();
-        if (auto found = nox::io::locateGameDir(base ? fs::path(base) : fs::path(), fs::path(NOXSDL_DEFAULT_GAME_DIR),
+        if (auto found = nox::io::locateGameDir(exeFolder(), fs::path(NOXSDL_DEFAULT_GAME_DIR),
                                                 [](const std::string& line) { SDL_Log("%s", line.c_str()); })) {
             app->gameDir = std::move(found->dir);
             gameDirReason = std::move(found->reason);
@@ -710,6 +718,16 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         return SDL_APP_FAILURE;
     }
     SDL_Log("game folder: %s (%s)", nox::pathUtf8(app->gameDir).c_str(), gameDirReason.c_str());
+    // The account: --account, else the player's saved online login (the game's Westwood Online
+    // login screen keeps it), else none, as the game joins when not logged in. (Off Windows the
+    // logins are in the settings folder.)
+    nox::io::setLoginFile(backend::settingsDirectory(app->gameDir) / "noxcore_logins.cfg");
+    if (opts.profile.account.empty()) {
+        if (const auto nicks = nox::io::savedOnlineNicks(); !nicks.empty()) {
+            opts.profile.account = nicks.front();
+        }
+    }
+    SDL_Log("account: %s", opts.profile.account.empty() ? "(none: no saved online login)" : opts.profile.account.c_str());
     if (!opts.mapPicture.empty()) {
         try {
             const auto things = nox::things::loadThingDb(app->gameDir / "thing.bin");
@@ -839,6 +857,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
                 if (app->shaders->weather()) {
                     app->weather = std::make_unique<WeatherFx>(app->shaders->weather(), app->white); // (nox.weather's drawing)
                 }
+                app->dynamic.setGpu(app->renderer, app->shaders.get(), app->white);
             }
         }
         {
@@ -848,14 +867,13 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             // last update's replaced files removed (updater.hpp).
             const bool packGiven = !app->imagePack.empty();
             {
-                const char* base = SDL_GetBasePath();
-                const fs::path exeDir = base ? fs::path(reinterpret_cast<const char8_t*>(base)) : fs::path();
+                const fs::path exeDir = exeFolder();
                 Updater::beforeStart(exeDir, {exeDir.empty() ? fs::path() : exeDir / "video_hd.nxp", gameDir / "video_hd.nxp"});
             }
             if (app->imagePack.empty()) {
                 // The HD image pack (video_hd.nxp): beside noxcore.exe, else in the game folder.
-                const char* base = SDL_GetBasePath();
-                for (const fs::path& p : {base ? fs::path(base) / "video_hd.nxp" : fs::path(), gameDir / "video_hd.nxp"}) {
+                const fs::path exeDir = exeFolder();
+                for (const fs::path& p : {exeDir.empty() ? fs::path() : exeDir / "video_hd.nxp", gameDir / "video_hd.nxp"}) {
                     if (!p.empty() && fs::exists(p)) {
                         app->imagePack = p;
                         break;
@@ -864,14 +882,24 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             }
             SDL_Log("image pack: %s", app->imagePack.empty() ? "none (Use HD Images is greyed)"
                                                               : nox::pathUtf8(app->imagePack).c_str());
+            noteWhatsNewSettings(*app, backend::settingsDirectory(gameDir)); // ((noxcpp) a new install's: whats_new.hpp)
             OptionsWindow::Extras extras = loadExtras(backend::settingsDirectory(gameDir));
+            app->whatsNew.seen = extras.whatsNewSeen;
             extras.hdImages = (extras.hdImages || opts.hdImages) && !app->imagePack.empty();
             if (opts.originalFonts) {
                 extras.originalFonts = *opts.originalFonts;
             }
             extras.smoothEffects = extras.smoothEffects && !opts.stockEffects;
             extras.hdSpellFx = (extras.hdSpellFx || opts.hdSpellFx) && !opts.stockEffects;
-            extras.perPixelLight = extras.perPixelLight && !opts.gridLight;
+            extras.lighting = opts.gridLight ? extras.kLightGrid : opts.dynamicShadows ? extras.kLightShadows : extras.lighting;
+            if (opts.ambientLight && !extras.setAmbient(*opts.ambientLight)) {
+                SDL_Log("--ambient-light %s: a percentage or auto", opts.ambientLight->c_str());
+            }
+            if (opts.lightLooks && !extras.looks.set(*opts.lightLooks)) {
+                LightLooks all;
+                all.set("all");
+                SDL_Log("--light-looks %s: names are %s", opts.lightLooks->c_str(), all.text().c_str());
+            }
             extras.bloom = extras.bloom && !opts.noBloom;
             extras.frameRate = extras.frameRate && app->showFps;
             // Smoothing: 0 off, 1 movement, 2 network, 3 server (as --smoothing).
@@ -915,11 +943,17 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             if (opts.pendingViewArg) {
                 extras.pendingView = static_cast<int>(*opts.pendingViewArg); // (this run's)
             }
+            app->shadowSetup.testRun = !app->screenshot.empty() || !app->mouseScript.empty() || !app->padScript.empty();
             applyExtras(*app, extras);
+            app->volumesOff = extras.volumesOff;
+            if (app->input) {
+                auto config = app->input->config();
+                app->soundOn = soundparts::started(config, app->volumesOff);
+                app->input->setConfig(config);
+            }
             // (noxcpp) The update check, on its own thread while the rest loads: with a release
             // package's updateloc.txt and the switch on (updater.hpp).
-            const char* base = SDL_GetBasePath();
-            const fs::path exeDir = base ? fs::path(reinterpret_cast<const char8_t*>(base)) : fs::path();
+            const fs::path exeDir = exeFolder();
             std::error_code ec;
             app->updatePackaged = !exeDir.empty() && fs::is_regular_file(exeDir / nox::update::kLocationFile, ec);
             if (app->updatePackaged && extras.updateCheck && !app->noUpdateCheck) {
@@ -931,8 +965,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         try {
             // The game text's faces (the Nox-style fonts from the fonts folder beside the exe) and
             // the two Fonts set to the ones Original Style Fonts and Use HD Images pick.
-            const char* base = SDL_GetBasePath();
-            app->fontFaces = std::make_unique<GameFonts>(app->renderer, gameDir, fs::path(base ? base : "") / "fonts");
+            app->fontFaces = std::make_unique<GameFonts>(app->renderer, gameDir, exeFolder() / "fonts");
             app->font = std::make_unique<Font>(Font::kDefaultCell);
             app->largeFont = std::make_unique<Font>(Font::kLargeCell);
             applyFonts(*app);
@@ -961,29 +994,24 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             };
         }
         if (app->audio) {
-            // nox.cfg's volumes; a part whose volume is 0 starts switched off.
-            const auto& config = app->input->config();
-            app->audio->setVolumes(config);
-            const auto on = [&](std::string_view name) {
-                const auto v = config.setting(name);
-                return !v || std::atoi(v->c_str()) != 0;
-            };
-            app->audio->setSwitches({on("FXVolume"), on("DialogVolume"), on("MusicVolume")});
+            // nox.cfg's volumes; a part whose volume is 0 starts switched off (sound_parts.hpp).
+            app->audio->setVolumes(app->input->config());
+            app->audio->setSwitches({app->soundOn[0], app->soundOn[1], app->soundOn[2]});
             // Each type's AUDIOLOOP sound by type id (ids count from 1: slot 0 stays empty).
             app->loopSounds.assign(app->things.things.size() + 1, 0);
             for (std::size_t i = 0; i < app->things.things.size(); ++i) {
-                if (const auto loop = app->things.things[i].attribute("AUDIOLOOP")) {
+                if (const auto loop = app->things.things[i].lastAttribute("AUDIOLOOP")) {
                     app->loopSounds[i + 1] = nox::audio::soundId(*loop).value_or(0);
                 }
             }
         }
         {
             // The movies (movie_player.hpp): the HD ones from HDVideo\ beside noxcore.exe.
-            const char* base = SDL_GetBasePath();
-            const fs::path hdDir = !opts.hdDirArg.empty() ? opts.hdDirArg : (base ? fs::path(base) : fs::path()) / "HDVideo";
+            const fs::path hdDir = !opts.hdDirArg.empty() ? opts.hdDirArg : exeFolder() / "HDVideo";
             app->movie = std::make_unique<MoviePlayer>(app->renderer, app->audio.get(), gameDir, hdDir);
             app->movie->setDisabled(opts.noMovies);
             app->movie->setHdAllowed(!opts.noHdMovies);
+            app->movie->setScreenSwitched(app->screenSwitchedMs); // (set as the settings were applied, above)
         }
         app->hud = std::make_unique<Hud>(app->things, *app->art);
         app->hud->setGameData(&app->gameData); // the trap costs, cooldowns
@@ -994,18 +1022,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         app->mapCache = opts.mapCache;
         if (app->mapCache.empty()) {
             // (Beside the exe, else the user's settings folder: never the current folder.)
-            fs::path exeDir;
-            if (const char* base = SDL_GetBasePath()) {
-                exeDir = fs::path(reinterpret_cast<const char8_t*>(base));
-            }
-            app->mapCache = defaultMapCache(exeDir, [] {
-                fs::path dir;
-                if (char* pref = SDL_GetPrefPath("noxcpp", "noxsdl")) {
-                    dir = fs::path(reinterpret_cast<const char8_t*>(pref));
-                    SDL_free(pref);
-                }
-                return dir;
-            });
+            app->mapCache = defaultMapCache(exeFolder(), prefFolder);
         }
         {
             const auto cache = app->mapCache.u8string();
@@ -1136,10 +1153,9 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
                 throw std::runtime_error("the server browser needs a font");
             }
             // servers.txt: the settings folder's (where Add/Remove saves) and the one beside the exe.
-            const char* base = SDL_GetBasePath();
             app->browser = std::make_unique<BrowserScreen>(
                 *app->font, opts.browserOptions,
-                serverListPaths(backend::settingsDirectory(gameDir), base ? fs::path(base) : fs::path{}));
+                serverListPaths(backend::settingsDirectory(gameDir), exeFolder()));
             // The game's menus; --browse goes straight to the game list.
             Menus::Callbacks callbacks = menusCallbacks(app, opts);
             app->menus =
@@ -1215,8 +1231,11 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             } else if (!opts.movieArg.empty()) {
                 app->movie->play(opts.movieArg, movies::Skip::AnyInput, [app] { startMainMenu(*app); });
             } else if (automated) {
+                armWhatsNew(*app, false); // ((noxcpp) a test's: only --whats-new's)
                 updateGate(*app, [app] { padModeStart(*app, [app] { startMainMenu(*app); }); }); // ((noxcpp) after the update check)
             } else {
+                // ((noxcpp) What's New over the main menu after an update: the player's own start-up only)
+                armWhatsNew(*app, !opts.forceStartUp && opts.hostEditMap.empty());
                 // ((noxcpp) the update check's offers first: updater.hpp; then a pad there: which to play with;
                 // black till the legal screen, but for those questions: startup_black.hpp)
                 app->menus->setStartUpBlack(true);
@@ -1306,6 +1325,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
     }
     if (padModeEvent(*app, *event)) {
         return SDL_APP_CONTINUE; // ((noxcpp) the question which to play with, or the mouse in the pad's mode)
+    }
+    if (shadowSetupEvent(*app, *event)) {
+        return SDL_APP_CONTINUE; // ((noxcpp) the box dynamic shadows ask in)
     }
     if (event->type == SDL_EVENT_KEYMAP_CHANGED && app->input) {
         app->input->layoutChanged(); // (another keyboard layout: the keys' labels as it prints them)
@@ -1858,6 +1880,9 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
         if (live && app->book) {
             app->book->mouseMove(event->motion.x, event->motion.y, cam.viewWidth, cam.viewHeight); // (held: dragged)
         }
+        if (live && app->inventory) {
+            app->inventory->mouseMove(event->motion.x, event->motion.y, cam.viewWidth, cam.viewHeight); // (its knob held)
+        }
         if (app->dragging) {
             cam.x -= event->motion.xrel / cam.zoom;
             cam.y -= event->motion.yrel / cam.zoom;
@@ -2044,6 +2069,7 @@ SDL_AppResult menusFrame(App& app, bool shotReady)
                 SDL_GetWindowRelativeMouseMode(app.window) ? "on" : "off", SDL_CursorVisible() ? "shown" : "hidden");
     }
     drawOsk(app); // ((noxcpp) the pad's on-screen keyboard, while it's up)
+    drawShadowSetup(app);
     drawPadModeAsk(app); // ((noxcpp) which to play with, while it's asked)
     // The menus' pointer, at their 640 x 480 layout's scale.
     if (startUpParts.pointer) {
@@ -2492,7 +2518,7 @@ void sendGameInput(App& app)
     }
 }
 
-/// The world drawn: lit (LightMap), the line of sight worked out, then the 3D view, or the 2D
+/// The world drawn: the line of sight worked out, lit (LightMap), then the 3D view, or the 2D
 /// floor, scene, effects and bloom; a session's pending edits with it.
 void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::set<std::uint32_t>& liveCodes)
 {
@@ -2510,14 +2536,6 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
         }
 #endif
         weather->update(*told, SDL_GetTicksNS(), app.camera, static_cast<WeatherFx::Level>(std::clamp(app.weatherEffects, 0, 2)));
-    }
-    if (app.lighting) {
-            const auto frame = app.live ? gameFrame(app)
-                                     : viewerFrame(app);
-        // The camera centre is the local player in a live game.
-        const Rgb ambient = app.ambient.value_or(app.view->ambientAt(app.camera.x, app.camera.y));
-        app.light.build(app.view3d.worldCamera(app.camera), weather ? weather->ambient(ambient) : ambient, frameLights(app, liveCodes), frame);
-        light = &app.light;
     }
     if (app.lineOfSight.value_or(app.live != nullptr)) {
         auto& blockers = app.sightBlockerList;
@@ -2537,6 +2555,27 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
         app.sight.setSoftEdges(app.softShadowEdge);
         sight = &app.sight;
     }
+    // The view's clock this frame, before anything of the world's draw goes by it (the lights, the ripples'
+    // feed, the floor's water, the scene; the 3D view sets its own as it draws). (The viewer's
+    // clock; a --shot-sequence's steps with its shots, so they're exactly the step apart however
+    // long each takes to save.)
+    const double viewerFrames = app.shotSequence > 1 ? static_cast<double>(app.shotAfterSeconds) * 30
+                                                     : static_cast<double>(SDL_GetTicks()) * 30 / 1000;
+    app.view->setTime(app.live ? app.interpolator.gameTime() : viewerFrames);
+    if (app.lighting) {
+            const auto frame = app.live ? gameFrame(app)
+                                     : viewerFrame(app);
+        // The camera centre is the local player in a live game.
+        const Rgb mapAmbient = app.ambient.value_or(app.view->ambientAt(app.camera.x, app.camera.y));
+        Rgb ambient = dynamicAmbient(app, mapAmbient);
+        if (weather) {
+            ambient = weather->ambient(ambient, dynamicShadowsOn(app));
+        }
+        std::vector<LightSource> lights = frameLights(app, liveCodes, sight);
+        dynamicLights(app, lights, mapAmbient, ambient, weather);
+        app.light.build(app.view3d.worldCamera(app.camera), ambient, lights, frame);
+        light = &app.light;
+    }
     if (app.live) {
         // Client-predicted drawables (cleansing flames) go once out of sight, as the game's
         // client drops them; the server never removes them. (Their scene items, built above,
@@ -2552,23 +2591,28 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
         });
     }
     updatePending(app); // (a map editor session's walls, floor and things not yet published: drawing only)
-    // The view's clock this frame, before anything of the world's draw goes by it (the ripples'
-    // feed, the floor's water, the scene; the 3D view sets its own as it draws). (The viewer's
-    // clock; a --shot-sequence's steps with its shots, so they're exactly the step apart however
-    // long each takes to save.)
-    const double viewerFrames = app.shotSequence > 1 ? static_cast<double>(app.shotAfterSeconds) * 30
-                                                     : static_cast<double>(SDL_GetTicks()) * 30 / 1000;
-    app.view->setTime(app.live ? app.interpolator.gameTime() : viewerFrames);
     feedWaterRipples(app); // (HD water's ripples and splashes, from the drawables over it: drawing only)
     if (app.live && app.minimap && app.view3d.active()) {
         // (In 2D the scene's sort lists the obelisks it draws: liveSprites, drawnMarkers.)
         app.minimap->observe(app.live->client().world(), app.camera, sight); // obelisks seen
     }
+    const std::uint64_t worldDrawStart = app.frameStats ? SDL_GetTicksNS() : 0;
+    beginDynamicLighting(app, liveCodes, sight, extra);
     if (app.view3d.active()) {
         // The world in first person (view3d_app.hpp); the HUD and windows draw over it.
         drawWorld3D(app, light, extra, liveCodes, sight);
     } else {
-        const std::uint64_t worldDrawStart = app.frameStats ? SDL_GetTicksNS() : 0;
+        app.view->setFadeObjects(app.fadeObjects);
+        std::optional<SDL_FPoint> self; // (the doors' places in the sort go by our side of them)
+        if (app.live) {
+            if (const auto* own = app.live->client().world().drawable(app.live->client().netCode())) {
+                const auto at = app.interpolator.position(app.live->client().netCode(), *own);
+                self = SDL_FPoint{at.x, at.y};
+            }
+        }
+        app.view->setSortSelf(self);
+        // The scene sorted first: the floor's decals go into the floor, lit with it.
+        app.view->sortScene(app.camera, *app.sprites, extra, app.live ? &liveCodes : nullptr, sight);
         app.view->drawFloor(app.renderer, app.camera, *app.sprites, light, sight);
         drawHoverRing(app); // (on the floor, under the objects: the world's draw draws it before them)
         if (app.live) {
@@ -2582,17 +2626,9 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
             // the drawables drawn over it), with this frame's sight.
             app.effects->setSceneDraw(sight, app.renderGlow, app.fadeObjects);
         }
-        app.view->setFadeObjects(app.fadeObjects);
-        std::optional<SDL_FPoint> self; // (the doors' places in the sort go by our side of them)
-        if (app.live) {
-            if (const auto* own = app.live->client().world().drawable(app.live->client().netCode())) {
-                const auto at = app.interpolator.position(app.live->client().netCode(), *own);
-                self = SDL_FPoint{at.x, at.y};
-            }
-        }
-        app.view->setSortSelf(self);
         app.view->drawScene(app.renderer, app.camera, *app.sprites, extra, app.live ? &liveCodes : nullptr,
                              light, sight);
+        drawRelief(app);
         if (app.frameStats) {
             app.worldDrawTimes.push_back(static_cast<float>(static_cast<double>(SDL_GetTicksNS() - worldDrawStart) / 1e6));
         }
@@ -2664,9 +2700,7 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
                 app.bloom->end(app.renderer);
             }
         }
-        if (weather) {
-            weather->draw(app.renderer, app.camera, light != nullptr, sight); // (over the world, under the HUD)
-        }
+        drawAir(app, light, sight, weather); // (over the world, under the HUD)
     }
 }
 
@@ -2824,7 +2858,11 @@ void runConsoleScript(App& app)
 SDL_AppResult SDL_AppIterate(void* appstate)
 {
     auto* app = static_cast<App*>(appstate);
+    if (app->menus && !app->joinWaiting && (app->live || app->editor)) {
+        app->menus->keepWolLogin(SDL_GetTicks()); // (the menus don't run now)
+    }
     LocalHost::pumpRetired(); // (hosts that left their game, gone once their players acked)
+    writeExtras(*app, SDL_GetTicks());
     tickHost(*app);
     checkSession(*app); // (a map editor session's client side)
     // A play-test in the editor's Map panel: the game's frame below, drawn into its texture, then
@@ -2850,6 +2888,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         }
         return editorFrame(*app);
     }
+    shadowSetupFrame(*app); // ((noxcpp) the masks dynamic shadows need: before the frame has any picture in hand)
     layoutView(*app, embedded);
     if (embedded && !app->playTestCaptured) {
         editorMouse(*app); // (the game in the editor's Map panel, the input the editor's: the system's pointer)
@@ -2971,6 +3010,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
             app->view->setDoorAngles(game.doorAngles, game.doorAnglesChanged);
             app->view->setStatics(game.statics, game.staticsChanged);
             app->view->setQuestLocks((client.world().game().gameFlags & 0x1000u) != 0);
+            app->view->setSoloGame(soloGame(*app));
         }
         // (A stock server rounds our own place to even units; a noxcpp one, that answered our
         // extended query, sends it whole: the averaging only for the first.)
@@ -3142,6 +3182,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
         }
         app->effects->setView(app->camera);
         app->effects->setGameData(&app->gameData, 0);  // (no game: flags 0 read every line, SOLO and ARENA too, the last of a name)
+        app->effects->setStaticAnchors({}); // (no game: no map object told enchantments)
         app->effects->update(time, app->anchors, app->sprites.get());
         app->effects->sceneSprites(*app->sprites, extra);
         shotReady = shotReady && SDL_GetTicks() >= static_cast<std::uint64_t>(app->shotAfterSeconds * 1000);
@@ -3313,6 +3354,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
     drawFps(*app);
     drawKillFeed(*app);
     drawOsk(*app); // ((noxcpp) the pad's on-screen keyboard, while it's up)
+    drawShadowSetup(*app);
     drawPadModeAsk(*app); // ((noxcpp) which to play with, while it's asked)
     drawCursor(*app, app->live && !briefing ? app->cursorType : CursorType::Select, app->camera.zoom);
     if (app->live && app->cinematics && !app->live->client().downloadPercent()) {
@@ -3366,6 +3408,7 @@ void SDL_AppQuit(void* appstate, SDL_AppResult /*result*/)
         if (app->live) {
             saveBars(*app); // leaving the game by closing the window
         }
+        writeExtras(*app); // (an option changed the moment before)
         characterNotesEnd(*app); // (noxcpp: labels no write took, written as the game ends: character_play.hpp)
         app->editor.reset(); // (its textures and ImGui's before the renderer)
         app->cinematics.reset();
@@ -3390,6 +3433,8 @@ void SDL_AppQuit(void* appstate, SDL_AppResult /*result*/)
         fxdraw::smooth() = {};
         fxdraw::spellFx() = {};
         app->view3d.releaseGpu(); // (its depth pass's GPU objects: on the renderer's device, gone below)
+        app->light.releaseGpu(); // (the dynamic shadows' table)
+        app->dynamic.releaseGpu(*app);
         app->bloom.reset();
         app->shaders.reset(); // before the renderer and its GPU device go
         if (app->renderer) {

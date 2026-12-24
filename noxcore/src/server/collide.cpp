@@ -364,8 +364,9 @@ void trapDoorCollide(Fight& fight, ServerObject& obj, ServerObject* other)
 /// chest: what a chest holds, out towards the one who opened it. Three spots
 /// on its side (by its facing, subclass 0x100-0x800; none: the opener's side), its size + 19
 /// out and 30 to either side, taken farthest from the opener first; one a wall cuts off is at
-/// the opener's feet. A lone item goes to the first, several in turn round the three; not
-/// those of weight 255 nor creatures (left for the spiral after: dropAllItems).
+/// the opener's feet. A lone item goes to the first, several in turn round the three, NO_COLLIDE;
+/// not those of weight 255 nor creatures (left for the spiral after, solid: dropAllItems), such as
+/// a chest's bones and skulls (no WEIGHT line: 255).
 void chestDrop(Fight& fight, ServerObject& chest, const ServerObject& opener)
 {
     World& world = fight.world;
@@ -526,9 +527,9 @@ void exitCollide(Fight& fight, ServerObject& exit, ServerObject* other)
         return; // (noxcpp: a mode holding the exit for now)
     }
     if (other->player->laysGlyphs()) {
-        for (auto& [extent, o] : world.objects()) {
-            if (o.owner == other->extent && o.typeName == "Glyph" && o.holder == 0 && !o.pendingDelete) {
-                o.pendingDelete = true;
+        for (ServerObject* o : world.objectsOfType("Glyph")) {
+            if (o->owner == other->extent && o->holder == 0 && !o->pendingDelete) {
+                o->pendingDelete = true;
                 if (other->player->curTraps != 0) {
                     --other->player->curTraps;
                 }

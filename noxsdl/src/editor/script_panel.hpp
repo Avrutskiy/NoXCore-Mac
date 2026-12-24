@@ -56,6 +56,9 @@ public:
     /// Before a save: the typing committed, the source compiled into the map (an op) when it
     /// compiles, the source and debug info into the sidecar.
     void beforeSave(nox::mapedit::Sidecar& side);
+    /// The source as it stands, the text being typed too, into a recovery copy's sidecar (nothing here changes).
+    void storeForRecovery(nox::mapedit::Sidecar& side) const;
+    void forgetGameData() { gameValues_.reset(); }
     /// The typing committed as a SetScriptSource op (before an undo or a save).
     void commit();
     /// Every frame, without ImGui (also while the play-test has the window): the idle commit and
@@ -95,6 +98,9 @@ private:
 
     void syncFromDocument();
     void ensureSource();
+    /// recovered_ (and its read-only state) for the decompile `d` of the document's script; empty
+    /// when `d` matches (it is the document's source then).
+    void setRecovered(const nox::mapedit::DecompiledSource& d);
     /// sourceNotes_ from what reading a saved source (the sidecar's, or one kept in the map's
     /// string 0) through the call-order migration did; Problems shown when one is a warning.
     void noteMigration(const std::optional<nox::script::CallOrderMigration>& migration);
@@ -120,7 +126,9 @@ private:
     void pollWatch();
     std::filesystem::path watchPath() const;
     std::filesystem::path playTestDir() const;
-    std::vector<std::string> functionNames() const;
+    const std::vector<std::string>& functionNames() const;
+    /// The watched file as `text`; false (said so) when it can't be written.
+    bool writeWatched(const std::string& text);
     bool onShortcut(int chord);
     void referencePanel();
     /// The Builtins tab: its sort, filter and rows.
@@ -158,10 +166,17 @@ private:
     /// A value typed at the caret for Function Info's Insert at Cursor: into the literal the caret
     /// is in when it takes this set, else with its quotes.
     void insertValue(nox::script::ValueSetId set, const std::string& value);
+    /// The script's own functions' parameters that take a set's values, for `text` (the source's
+    /// text): made again only when the source's text changed.
+    const nox::script::ScriptParamSets& ownParamSets(std::string_view text);
+    /// The value-list site at the caret (argSiteAt with the script's own functions).
+    std::optional<nox::script::ArgSite> siteAtCaret(std::string_view text, bool emptyToo);
 
     std::optional<nox::script::ArgValueSets> gameValues_;
     nox::script::ArgValueSets mapValues_;
     std::optional<std::uint64_t> mapValuesKey_; ///< the document state the map's sets were made for
+    nox::script::ScriptParamSets ownParams_;
+    std::optional<std::uint64_t> ownParamsVersion_; ///< the source's text version ownParams_ was made for
     struct Completion {
         bool open = false;
         bool explicitly = false;            ///< opened by Ctrl+Space (kept at an empty argument)
@@ -220,11 +235,23 @@ private:
     bool typing_ = false;               ///< edited since the last commit
     std::uint64_t typedMs_ = 0;
     bool decompileTried_ = false;
+    /// A decompile that doesn't give the map's script back (DecompiledSource::matches false):
+    /// shown while the document has no source, never the document's own, so a save keeps the
+    /// map's compiled script until the text is edited (issue #70). Empty otherwise.
+    std::string recovered_;
+    bool recoveredNoSource_ = false; ///< recovered_ is the code as comments: shown read-only
+    std::vector<std::uint8_t> recoveredCode_; ///< the script recovered_ is of (an undo changes it)
+    std::uint64_t recoveredRev_ = 0;          ///< the history revision recoveredCode_ was last compared at
+    /// The text the editor shows for the document: its source, else recovered_.
+    std::string shownSource() const;
     std::vector<std::string> decompileNotes_;
     std::vector<nox::mapedit::SourceNote> sourceNotes_; ///< what reading the sidecar's source did (its call-order migration)
     // The last compile.
     nox::script::CompileResult last_;
     std::optional<nox::script::DebugInfo> good_; ///< the last good compile's names (navigation)
+    std::uint64_t goodSerial_ = 0;               ///< raised as good_ changes
+    mutable std::vector<std::string> functionNames_; ///< functionNames' answer, for...
+    mutable std::optional<std::pair<std::uint64_t, std::uint64_t>> functionNamesFor_; ///< ...this goodSerial_ and document revision
     std::string compiledText_;
     bool compiledAllow_ = false; ///< the setting the last compile had
     bool compiled_ = false;

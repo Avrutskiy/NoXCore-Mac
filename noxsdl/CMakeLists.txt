@@ -39,6 +39,7 @@ add_executable(noxsdl WIN32
     src/app.cpp
     src/app_settings.cpp
     src/audio.cpp
+    src/air_light.cpp
     src/bloom.cpp
     src/browser_screen.cpp
     src/server_list_files.cpp
@@ -60,9 +61,11 @@ add_executable(noxsdl WIN32
     src/editor/commands.cpp
     src/editor/content_browser.cpp
     src/editor/editor_settings.cpp
+    src/editor/map_folders.cpp
     src/editor/map_editor.cpp
     src/editor/map_editor_tools.cpp
     src/editor/map_editor_ui.cpp
+    src/editor/map_editor_simple.cpp
     src/editor/map_editor_view.cpp
     src/editor/marker_tools.cpp
     src/editor/mod_analysis.cpp
@@ -109,18 +112,33 @@ add_executable(noxsdl WIN32
     src/move_predictor.cpp
     src/input.cpp
     src/input_config_window.cpp
+    src/choice_box.cpp
     src/input_mode_ask.cpp
     src/controller_window.cpp
     src/inventory.cpp
     src/inventory_grid.cpp
+    src/inventory_slider.cpp
     src/item_names.cpp
     src/mod_hotkeys.cpp
     src/mod_images.cpp
     src/spell_set_keys.cpp
     src/summon_window.cpp
     src/trade_screens.cpp
+    src/baked_shadow.cpp
+    src/bc7_cut.cpp
+    src/shadow_setup.cpp
     src/light_cone.cpp
+    src/dynamic_lighting.cpp
+    src/render_target.cpp
+    src/light_occluders.cpp
+    src/light_receivers.cpp
+    src/light_shadow.cpp
     src/lighting.cpp
+    src/missile_lights.cpp
+    src/fire_lights.cpp
+    src/mana_glow.cpp
+    src/shadow_outlines.cpp
+    src/spell_lights.cpp
     src/legal_screen.cpp
     src/live_controls.cpp
     src/live_scene.cpp
@@ -141,8 +159,12 @@ add_executable(noxsdl WIN32
     src/mods_folder.cpp
     src/menus_modes.cpp
     src/menus_restore.cpp
+    src/menu_eyes.cpp
+    src/save_list.cpp
     src/menus_replays.cpp
     src/updater.cpp
+    src/whats_new.cpp
+    src/whats_new_window.cpp
     src/mode_list.cpp
     src/script_mode_ui.cpp
     src/menus_wolchat.cpp
@@ -192,6 +214,7 @@ add_executable(noxsdl WIN32
     src/subtitles.cpp
     src/spell_limits.cpp
     src/sprite_cache.cpp
+    src/in_between.cpp
     src/stb_truetype.cpp
     src/text.cpp
     src/text_wrap.cpp
@@ -206,6 +229,15 @@ add_executable(noxsdl WIN32
     src/view3d_gpu.cpp
     src/view3d_models.cpp
     src/view3d_app.cpp
+    src/sky_light.cpp
+    src/contact_shade.cpp
+    src/light_mood.cpp
+    src/auto_ambient.cpp
+    src/relief.cpp
+    src/bounce_light.cpp
+    src/ground_mist.cpp
+    src/outdoors.cpp
+    src/sun.cpp
     src/weather.cpp
 )
 # The program is noxcore.exe (Linux: noxcore); the target keeps its name, noxsdl, for the build
@@ -271,6 +303,12 @@ add_custom_command(TARGET noxsdl POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_CURRENT_SOURCE_DIR}/res/lang $<TARGET_FILE_DIR:noxsdl>/lang
     VERBATIM
 )
+# What's New (res/whatsnew.txt: a release's big points, whats_new.hpp) beside the exe, where the
+# program reads it and packages take it.
+add_custom_command(TARGET noxsdl POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/res/whatsnew.txt $<TARGET_FILE_DIR:noxsdl>/whatsnew.txt
+    VERBATIM
+)
 # The mods in mods/ (script modes) into the mods folder beside the exe, where a host finds them.
 # (Copied over each build: a mod edited there is replaced.)
 add_custom_command(TARGET noxsdl POST_BUILD
@@ -292,10 +330,14 @@ endif()
 set(NOXSDL_SHADERS
     material.frag material_split.frag fx_disc.frag fx_rect.frag fx_glow.frag fx_glowline.frag fx_puff.frag
     fx_barrier.frag fx_ripple.frag fx_water.frag bloom_blur.frag bloom_bright.frag fx_light.frag gamma.frag
+    # Dynamic shadows: fx_light reading each light's row of the shadow table (light_shadow.hpp).
+    fx_light_shadow.frag
     # A map editor session's pending edits.
     pending.frag
-    # nox.weather's rain, snow, storm and wind (weather.cpp).
-    weather.frag
+    # nox.weather's rain, snow, storm and wind (weather.cpp), and the haze of its fog and snow (air_light.cpp).
+    weather.frag haze.frag
+    # Dynamic shadows' extra looks (src/light_looks.hpp).
+    contact.frag relief.frag relief_who.frag relief_edge.frag light_way.frag bounce.frag mist.frag sun.frag
     view3d_scene.frag view3d_material.frag view3d_particle.frag
     # The 3D view's vertex shader (view3d_gpu.cpp draws with its own pipelines, not SDL's).
     view3d_scene.vert)
@@ -303,6 +345,8 @@ set(NOXSDL_SHADERS
 # shaders/<shader>.hlsl compiled to <format> (dxil, spv) by `compiler` and embedded as
 # kShader_<name>_<format>: <name> is a fragment shader's own name, view3d_scene_vert the vertex
 # shader's.
+# (What the shaders include: a change to one makes them all again.)
+file(GLOB NOXSDL_SHADER_PARTS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.hlsli)
 function(noxsdl_add_shader shader format)
     set(src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}.hlsl)
     set(bin ${CMAKE_CURRENT_BINARY_DIR}/shaders/${shader}.${format})
@@ -330,8 +374,7 @@ function(noxsdl_add_shader shader format)
         OUTPUT ${bin}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/shaders
         COMMAND ${compile}
-        # (pending_common.hlsli: included by pending.frag and the material shaders)
-        DEPENDS ${src} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/pending_common.hlsli
+        DEPENDS ${src} ${NOXSDL_SHADER_PARTS}
         COMMENT "Compiling ${shader}.hlsl"
         VERBATIM
     )

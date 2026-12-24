@@ -77,19 +77,6 @@ int typeHealth(const World& world, const ServerObject& o)
     return h ? std::atoi(std::string(*h).c_str()) : 0;
 }
 
-/// The map's objects in the exe's list order at its load (World::loadOrder: the file's), those
-/// not carried.
-std::vector<ServerObject*> mapList(World& world)
-{
-    std::vector<ServerObject*> out;
-    for (const std::uint32_t e : world.loadOrder) {
-        if (ServerObject* o = world.byExtent(e); o && o->holder == 0) {
-            out.push_back(o);
-        }
-    }
-    return out;
-}
-
 /// delayedDeleteObject: gone at the frame's end, off the respawn list.
 void removeObject(World& world, ServerObject& o)
 {
@@ -770,7 +757,7 @@ void forceClass(Fight& fight, ServerObject& unit, std::uint8_t classId)
     if (p.classId == classId) {
         return;
     }
-    p.classId = classId;
+    p.setClass(classId);
     // Its book the class's (another class's spells and a warrior's abilities, spells 1-5's levels
     // too, mean nothing to it): a quest's start's (startQuest's, which a run's start runs after
     // this anyway), or a network game's every spell at 3 (makePlayer's).
@@ -975,7 +962,7 @@ std::vector<std::uint32_t> questGenerators(Fight& fight, int difficulty)
     if (1 < exits) {
         const int keep = nox::util::uniform_int_distribution<int>(0, exits - 1)(fight.rng);
         int i = 0;
-        for (ServerObject* o : mapList(world)) {
+        for (ServerObject* o : world.stillListed()) {
             if ((o->classes & oc::Exit) && (o->subclasses & 1u)) {
                 if (i != keep) {
                     removeObject(world, *o);
@@ -999,7 +986,7 @@ std::vector<std::uint32_t> questGenerators(Fight& fight, int difficulty)
                 // walked.)
                 const int at = nox::util::uniform_int_distribution<int>(1, hecubahs)(fight.rng);
                 int i = 0;
-                for (ServerObject* o : mapList(world)) {
+                for (ServerObject* o : world.stillListed()) {
                     const float x = o->x;
                     const float y = o->y;
                     if (o->typeName == "HecubahMarker" && ++i == at) {

@@ -198,11 +198,14 @@ struct ThingDef {
     std::optional<ImageRef> menuIcon;
     std::optional<ImageRef> prettyImage;
 
-    /// Value of the first attribute named `key` (case-insensitive), trimmed, or nullopt.
-    /// Attributes with no "=" have an empty value.
-    std::optional<std::string_view> attribute(std::string_view key) const;
-    /// Value of the last attribute named `key`: the game's parsers set their field for each
-    /// line in turn, so a repeated one (the mine crystals' two LIGHTCOLORs) ends as the last.
+    /// Value of the last attribute named `key` (case-insensitive), trimmed, or nullopt. Attributes
+    /// with no "=" have an empty value. The only way to read a line: both of the game's thing readers
+    /// run each line's parser in turn and every parser overwrites its field (the flag sets FLAGS,
+    /// CLASS, SUBCLASS and MATERIAL cleared first, not added to; a function key's name looked up
+    /// afresh), so of a repeated key the last line stands: the cloaks' second WEIGHT, the wands'
+    /// second UPDATE, the blocks' second MASS, PeriodicSpike's second COLLIDE. A function key whose
+    /// lookup leaves the field alone on a name it hasn't (unknownFunctionName: keepsEarlierLine)
+    /// skips such lines: the last line with a known name stands, or none.
     std::optional<std::string_view> lastAttribute(std::string_view key) const;
 
     /// (thingClasses, thingSubclasses and thingFlags' answers from `attributes`, made by
@@ -228,6 +231,37 @@ struct ZSize {
 /// enchantments' effects, the damage numbers, the creature bar, the friend dot, the sight box.)
 ZSize thingZSize(const ThingDef& thing);
 
+/// A type's WEIGHT as the game's thing readers leave it (the client's and the server's alike): each
+/// WEIGHT line's number stored in a byte, so a repeated one ends as the last (MedievalCloak's 10
+/// then 5, MatildasCloak's 20 then 5: 5). None: nullopt (the server's 255, the client's 0).
+std::optional<std::uint8_t> thingWeight(const ThingDef& thing);
+
+/// What the game's thing readers do with a function key's line (UPDATE, COLLIDE, ...) whose name,
+/// the value's first word, isn't one of that key's functions (matched case and all).
+enum class UnknownFunctionName {
+    notAFunctionKey,
+    /// UPDATE, INIT, CREATE, DROP, USE, PICKUP, CLIENTUPDATE: the line changes nothing, the one
+    /// before it stands (lastAttribute skips it).
+    keepsEarlierLine,
+    /// COLLIDE, DIE, DAMAGE, DAMAGESOUND, XFER: the server's reader refuses the whole thing.bin.
+    /// Ours refuses it only for XFER (unknownFunctionNameRefused); for the others it loads, the
+    /// name kept, with a warning (vanilla_deviations.md, VD-89).
+    failsTheRead,
+};
+UnknownFunctionName unknownFunctionName(std::string_view key);
+/// Whether `value`'s first word is one of function key `key`'s names (false for other keys).
+bool knownFunctionName(std::string_view key, std::string_view value);
+/// Whether ours refuses a thing.bin (parseThingDb) and a thing.patch line for a line of `key`
+/// naming a function the game hasn't: only XFER, as the game does (saving an object of the type
+/// would find no way to write it). COLLIDE, DIE, DAMAGE and DAMAGESOUND load with the name kept,
+/// which runs nothing (no such handler), and unknownFunctionWarning's line.
+bool unknownFunctionNameRefused(std::string_view key);
+/// The warning for a COLLIDE, DIE, DAMAGE or DAMAGESOUND line of type `thing` whose name (the
+/// value's first word) the game hasn't: `<thing>.<KEY>: "<name>" isn't one of the game's <KEY>
+/// functions: nothing runs for it (GAME.EXE refuses a thing.bin with it)`. The same for thing.bin
+/// as it loads and for a thing.patch line.
+std::string unknownFunctionWarning(std::string_view thing, std::string_view key, std::string_view value);
+
 /// All of thing.bin. Each list keeps file order, which is what the game's indices refer to.
 struct ThingDb {
     std::vector<FloorDef> floors;
@@ -244,6 +278,12 @@ struct ThingDb {
     /// names' index when it's of `things` as they stand, else by walking the list: the same
     /// answer either way.)
     const ThingDef* findThing(std::string_view name) const;
+    /// A thing type's number on the wire and in the game's tables: its place in `things`, from 1;
+    /// 0 for none.
+    std::uint16_t typeId(const ThingDef* def) const { return def ? static_cast<std::uint16_t>(def - things.data() + 1) : std::uint16_t{0}; }
+    /// A number's type; null for 0 and any past the last (numbers come off the wire).
+    const ThingDef* byTypeId(std::uint32_t id) const { return id >= 1 && id <= things.size() ? &things[id - 1u] : nullptr; }
+    std::uint16_t typeId(std::string_view name) const { return typeId(findThing(name)); }
     /// The one rebuild of every index and cache of this table: the names' index (each name's
     /// first entry), each thing's class bits (ThingDef::bits), the spells' index (each spell
     /// id's first SPEL record, each record's spell id) and the named images' index. parseThingDb
@@ -283,14 +323,18 @@ struct ThingDb {
     std::size_t spellIndexOf = static_cast<std::size_t>(-1);
 };
 
-/// Parses decrypted thing.bin bytes. Throws FormatError.
-ThingDb parseThingDb(std::span<const std::uint8_t> plain);
+/// Parses decrypted thing.bin bytes. Throws FormatError, also for a type with an XFER line naming
+/// a function the game hasn't (the game's server refuses that file too). A COLLIDE, DIE, DAMAGE
+/// or DAMAGESOUND line naming one is read as written; its unknownFunctionWarning line goes to
+/// `warnings` (when given), one per such line, prefixed "thing.bin: warning: ".
+ThingDb parseThingDb(std::span<const std::uint8_t> plain, std::vector<std::string>* warnings = nullptr);
 
-/// Reads and decrypts thing.bin.
+/// Reads and decrypts thing.bin. parseThingDb's warnings go to the content-pack log
+/// (content::writeDataFileLog: the program's log), each once.
 ThingDb loadThingDb(const std::filesystem::path& path);
 /// The same from a thing.bin's bytes as they are in the file (encrypted); `contentPacks` off: the
 /// installed content packs not applied (a mod's own copy, read as it ships on every side:
-/// data_files.hpp). Throws as loadThingDb does.
+/// data_files.hpp). Throws and logs as loadThingDb does.
 ThingDb thingDbFromFile(std::vector<std::uint8_t> file, bool contentPacks);
 
 } // namespace nox::things

@@ -40,8 +40,8 @@ nox::client::SightRegion::View viewOf(const Camera& camera)
 
 std::array<float, 4> SightMap::blockerArea(const Camera& camera)
 {
-    // (The walls' region looks over the grown view, the floor's over the view inside it.)
-    const auto grown = nox::client::SightRegion::wallView(viewOf(camera));
+    // (The drawables' region looks over the widest view, the walls' and the floor's inside it.)
+    const auto grown = nox::client::SightRegion::drawableView(viewOf(camera));
     return {static_cast<float>(grown.left), static_cast<float>(grown.top), static_cast<float>(grown.left + grown.width),
             static_cast<float>(grown.top + grown.height)};
 }
@@ -57,13 +57,14 @@ void SightMap::build(const Camera& camera, std::span<const nox::map::Wall> walls
 
     auto& cells = cells_;
     cells.clear();
-    // The cells the walls' region takes (the view grown by the wall images' reach), and a cell
-    // more for the divisions' rounding: SightRegion keeps only those in its own cells.
-    const nox::client::SightRegion::View grown = nox::client::SightRegion::wallView(view);
-    const int cx0 = grown.left / 23 - 1;
-    const int cy0 = grown.top / 23 - 1;
-    const int cx1 = (grown.left + grown.width) / 23 + 1;
-    const int cy1 = (grown.top + grown.height) / 23 + 1;
+    // The cells the drawables' region takes (the widest: the view grown by kDrawableMargin, past
+    // the walls' reach), and a cell more for the divisions' rounding: each region keeps only
+    // those in its own cells.
+    const nox::client::SightRegion::View widest = nox::client::SightRegion::drawableView(view);
+    const int cx0 = widest.left / 23 - 1;
+    const int cy0 = widest.top / 23 - 1;
+    const int cx1 = (widest.left + widest.width) / 23 + 1;
+    const int cy1 = (widest.top + widest.height) / 23 + 1;
     const auto add = [&](const nox::map::Wall& w) {
         nox::client::SightRegion::Wall c;
         c.x = w.x;
@@ -111,8 +112,12 @@ void SightMap::build(const Camera& camera, std::span<const nox::map::Wall> walls
         // The improved wall culling (a deliberate deviation): the same sight over the grown view,
         // for the walls alone; the floor, the drawables and the blockers go by region_.
         wallRegion_.setImprovedWalls(true);
-        wallRegion_.build(grown, cells, objects);
+        wallRegion_.build(nox::client::SightRegion::wallView(view), cells, objects);
     }
+    // (noxcpp) The drawable sight test's: the same sight over the view grown on every side, so
+    // what stands at or past the screen's edge is tested against what's really in the way there
+    // (what's strictly inside the screen still goes by region_, the game's answer).
+    drawRegion_.buildForDrawables(view, cells, objects);
 
     polygon_.clear();
     for (const auto& p : region_.polygon()) {
@@ -127,20 +132,12 @@ std::optional<bool> SightMap::reached(std::uint32_t key) const
     if (it == keys_.begin() || std::prev(it)->first != key) {
         return std::nullopt;
     }
-    return region_.blockerSeen(std::prev(it)->second);
+    return drawRegion_.blockerSeen(std::prev(it)->second, &region_);
 }
 
-bool SightMap::drawableSeen(const TypeArt& art, std::uint32_t key, float x, float y, float z, std::uint8_t doorAngle,
-                            const nox::client::DrawnImage& image) const
+nox::client::SightRegion::Target SightMap::target(const TypeArt& art, float x, float y, float z, std::uint8_t doorAngle,
+                                                  const nox::client::DrawnImage& image, bool gate)
 {
-    constexpr std::uint32_t kGate = 4; // the DOOR subclass GATE
-    const bool door = (art.classes & nox::things::ObjectClass::Door) != 0;
-    const bool gate = door && (art.subclasses & kGate);
-    if (art.shadow || (door && !gate)) {
-        // Its mark from the sweep, cleared every frame for every sight blocker and set when its
-        // interval made it in: one left out (invisible, shapeless, outside the view) isn't seen.
-        return reached(key).value_or(false);
-    }
     // (The client's positions are whole units.)
     nox::client::SightRegion::Target t;
     t.x = static_cast<int>(std::floor(x));
@@ -159,7 +156,37 @@ bool SightMap::drawableSeen(const TypeArt& art, std::uint32_t key, float x, floa
     t.zSizeMin = art.zSizeMin;
     t.zSizeMax = art.zSizeMax;
     t.image = image;
-    return region_.drawableSeen(t);
+    return t;
+}
+
+bool SightMap::drawableSeen(const TypeArt& art, std::uint32_t key, float x, float y, float z, std::uint8_t doorAngle,
+                            const nox::client::DrawnImage& image) const
+{
+    const bool door = (art.classes & nox::things::ObjectClass::Door) != 0;
+    const bool gate = door && (art.subclasses & nox::things::ObjectSubclass::DoorGate);
+    if (art.shadow || (door && !gate)) {
+        // Its mark from the sweep, cleared every frame for every sight blocker and set when its
+        // interval made it in: one left out (invisible, shapeless, outside the view) isn't seen.
+        // (noxcpp) One standing on the screen's edge rows or past them by the drawables' sweep,
+        // over the grown view: seen when the sight reaches it there, its image reaching onto the
+        // screen. One strictly inside by the screen's own sweep, the game's.
+        return reached(key).value_or(false);
+    }
+    return drawRegion_.drawableSeen(target(art, x, y, z, doorAngle, image, gate), &region_);
+}
+
+bool SightMap::drawableSeenOnScreen(const TypeArt& art, std::uint32_t key, float x, float y, float z,
+                                    std::uint8_t doorAngle, const nox::client::DrawnImage& image) const
+{
+    if (!drawableSeen(art, key, x, y, z, doorAngle, image)) {
+        return false;
+    }
+    // Its box (the drawable sight test's) on the screen at all: the game's test never sees one
+    // wholly off it. (A gate's box at its position, as it's drawn.)
+    const auto& screen = drawRegion_.screen();
+    const auto t = target(art, x, y, z, doorAngle, image, false);
+    const auto b = nox::client::SightRegion::screenBox(t, t.x - screen.left, t.y - screen.top);
+    return b.x1 >= 0 && b.x0 < screen.width && b.y1 >= 0 && b.y0 < screen.height;
 }
 
 bool SightMap::visible(float x, float y) const
@@ -246,19 +273,30 @@ void SightMap::drawMask(SDL_Renderer* renderer, const Camera& camera)
     }
     // Drawn at twice the target's resolution and scaled down with linear filtering: each target
     // pixel averages 2 x 2 samples, so the edge is anti-aliased (the region itself is the game's).
-    constexpr int kSupersample = 2;
-    if (!mask_ || maskW_ != w * kSupersample || maskH_ != h * kSupersample) {
+    // With no memory for that, at the target's own; none at all is asked for again each second.
+    const std::uint64_t now = SDL_GetTicks();
+    if (maskW_ != w || maskH_ != h || (!mask_ && now - maskTried_ >= 1000)) {
+        maskTried_ = now;
         if (mask_) {
             SDL_DestroyTexture(mask_);
+            mask_ = nullptr;
         }
-        maskW_ = w * kSupersample;
-        maskH_ = h * kSupersample;
-        mask_ = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, maskW_, maskH_);
-        if (!mask_) {
-            return;
+        maskW_ = w;
+        maskH_ = h;
+        for (maskScale_ = 2; maskScale_ > 0 && !mask_; --maskScale_) {
+            mask_ = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, w * maskScale_, h * maskScale_);
+            if (mask_) {
+                break;
+            }
+            SDL_Log("sight: no %d x %d mask: %s", w * maskScale_, h * maskScale_, SDL_GetError());
         }
-        SDL_SetTextureBlendMode(mask_, SDL_BLENDMODE_MUL);  // multiplied in: black hides, white leaves what's there
-        SDL_SetTextureScaleMode(mask_, SDL_SCALEMODE_LINEAR);
+        if (mask_) {
+            SDL_SetTextureBlendMode(mask_, SDL_BLENDMODE_MUL);  // multiplied in: black hides, white leaves what's there
+            SDL_SetTextureScaleMode(mask_, SDL_SCALEMODE_LINEAR);
+        }
+    }
+    if (!mask_) {
+        return;
     }
 
     // The polygon filled as the game's spans fill it, by the even-odd rule: a fan of triangles from
@@ -266,10 +304,10 @@ void SightMap::drawMask(SDL_Renderer* renderer, const Camera& camera)
     // polygon isn't always star-shaped round the eye: where a point made whole lands a little past
     // the next occluder's ray, the edge between them turns back, and a plain white fan would cover
     // the sliver past that shadow edge, leaving it lit between the soft edge and the black.
-    std::vector<SDL_Vertex> verts;
-    verts.reserve(polygon_.size() * 3);
+    std::vector<SDL_Vertex>& verts = maskVerts_;
+    verts.clear();
     const SDL_FColor white{1, 1, 1, 1};
-    const float scale = camera.zoom * kSupersample;
+    const float scale = camera.zoom * static_cast<float>(maskScale_);
     const auto screen = [&](float x, float y) {
         return SDL_FPoint{(x - camera.left()) * scale, (y - camera.top()) * scale};
     };

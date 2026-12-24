@@ -2,6 +2,7 @@
 // map_editor_view.cpp, the panels and dialogs in map_editor_ui.cpp.
 #include "editor/map_editor.hpp"
 #include "editor/editor_text.hpp"
+#include "editor/map_folders.hpp"
 #include "editor/marker_tools.hpp"
 #include "editor/mod_panel.hpp"
 #include "editor/object_tools.hpp"
@@ -34,6 +35,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <span>
 #include <sstream>
 
 namespace fs = std::filesystem;
@@ -141,23 +143,63 @@ void MapEditor::applyModData()
     if (!ctx_.modData) {
         return;
     }
-    // (The content browser holds the types by their place in the table: made again over the
-    // tables now.)
+    // (Where the tables do change, gameDataChanging and gameDataChanged are called.)
     if (const std::string why = ctx_.modData(modDataDir_); !why.empty()) {
         status(nox::l10n::format(NOX_TR("editor.mod.status.data_failed", "The mod's game data can't be read: {why}"), {{"why", why}}));
         modDataDir_.clear();
         ctx_.modData({});
     }
+}
+
+void MapEditor::gameDataChanging()
+{
+    // (Nothing on another thread reads the tables while they change.)
+    if (validating_.valid()) {
+        validating_.wait();
+    }
+    if (objects_) {
+        objects_->stopThumbnails();
+    }
+    forgetGameData();
+}
+
+void MapEditor::gameDataChanged()
+{
+    // (The content browser holds the types by their place in the table.)
     if (objects_) {
         objects_->reloadThings();
     }
 }
 
+void MapEditor::forgetGameData()
+{
+    for (auto& [key, t] : thumbs_) {
+        if (t) {
+            editor::panelTextureForget(t);
+            SDL_DestroyTexture(t);
+        }
+    }
+    thumbs_.clear();
+    floorColours_.clear();
+    typeExtents_.clear();
+    // The map as drawn, which points into the types' art: made again from the document before its next draw.
+    view_.reset();
+    viewBuiltFor_ = ~0ull;
+    prefetchedFor_ = 0;
+    if (markers_) {
+        markers_->forgetGameData();
+    }
+    if (props_) {
+        props_->forgetGameData();
+    }
+    if (scriptPanel_) {
+        scriptPanel_->forgetGameData();
+    }
+}
+
 MapEditor::~MapEditor()
 {
-    if (validating_.valid()) {
-        validating_.wait();
-    }
+    gameDataChanging(); // (done here: the tables below change with the editor already out of the app's hands)
     if (!modDataDir_.empty() && ctx_.modData) {
         ctx_.modData({}); // (noxcpp: a mod project's types and pictures: the install's again)
     }
@@ -169,12 +211,6 @@ MapEditor::~MapEditor()
     scriptPanel_.reset(); // (ends a play-test it started)
     objects_.reset();
     view_.reset();
-    for (auto& [key, t] : thumbs_) {
-        if (t) {
-            editor::panelTextureForget(t);
-            SDL_DestroyTexture(t);
-        }
-    }
     if (mapTarget_) {
         SDL_DestroyTexture(mapTarget_);
     }
@@ -266,6 +302,7 @@ void MapEditor::newDocument(const me::NewMapOptions& options)
     resetDocumentState();
     docPath_.clear();
     docName_.clear();
+    docFolder_ = settings_.saveFolder;
     sidecar_ = {};
     if (scriptPanel_) scriptPanel_->documentOpened();
     loadPaintSettings();
@@ -287,6 +324,15 @@ bool MapEditor::open(const fs::path& path)
     docPath_ = path;
     // A stock map's edits always go under a new name (Save asks for one).
     docName_ = doc_.origin.stock ? std::string() : doc_.origin.name;
+    // Saved where it is: in one of the user's folders or the game's. One from anywhere else goes
+    // where Save As last did.
+    if (const auto own = editor::folderOf(path, settings_.mapFolders)) {
+        docFolder_ = settings_.mapFolders[*own];
+    } else if (!doc_.origin.stock && editor::folderOf(path, {pathText(ctx_.mapsDir), pathText(ctx_.gameDir / "maps")})) {
+        docFolder_.clear();
+    } else {
+        docFolder_ = settings_.saveFolder;
+    }
     sidecar_ = {};
     sidecar_.origin = doc_.origin.name;
     sidecar_.originStock = doc_.origin.stock;
@@ -328,7 +374,61 @@ bool MapEditor::save()
         saveAsOpen_ = true;
         return false;
     }
-    return saveAs(docName_);
+    return saveAs(docName_, docFolder_);
+}
+
+fs::path MapEditor::folderPath(const std::string& folder) const
+{
+    return folder.empty() ? ctx_.mapsDir : editor::u8path(folder);
+}
+
+void MapEditor::addMapFolder(const fs::path& folder)
+{
+    refreshMapList();
+    std::string text = pathText(folder);
+    if (editor::sameFolder(folder, ctx_.mapsDir) || editor::sameFolder(folder, ctx_.gameDir / "maps")) {
+        text.clear(); // (the game's own: its tab)
+    } else {
+        const auto have = std::ranges::find_if(settings_.mapFolders, [&](const std::string& f) { return editor::sameFolder(editor::u8path(f), folder); });
+        if (have != settings_.mapFolders.end()) {
+            text = *have;
+        } else {
+            settings_.mapFolders.push_back(text);
+            saveSettings();
+        }
+    }
+    selectTab_ = text;
+    saveAsFolder_ = text;
+}
+
+void MapEditor::showFolderMaps(const std::string& folder)
+{
+    openFolder_ = folder;
+    folderList_.clear();
+    for (auto& m : editor::mapsIn(editor::u8path(folder))) {
+        const bool stock = me::isStockMapName(m.name);
+        folderList_.push_back({std::move(m.name), std::move(m.path), stock});
+    }
+}
+
+bool MapEditor::moveToMaps()
+{
+    const fs::path old = docPath_.parent_path();
+    const std::string from = docFolder_;
+    const std::string was = pathText(docPath_);
+    const bool saved = !from.empty() && !docPath_.empty() && editor::folderOf(docPath_, {from});
+    if (!saveAs(docName_, {})) {
+        return false;
+    }
+    std::erase(settings_.recent, was);
+    saveSettings();
+    if (saved && !editor::removeMoved(old, docPath_.parent_path(), docName_)) {
+        status(format(NOX_TR("editor.status.moved_left", "Moved {name} to the Nox maps folder. Some files are still in {folder}."),
+                      {{"name", docName_}, {"folder", pathText(old)}}));
+    } else {
+        status(format(NOX_TR("editor.status.moved", "Moved {name} to the Nox maps folder"), {{"name", docName_}}));
+    }
+    return true;
 }
 
 bool MapEditor::saveNeedsName() const
@@ -346,7 +446,7 @@ std::string MapEditor::saveAsOffer() const
     return from.empty() ? std::string() : me::suggestedMapName(from);
 }
 
-bool MapEditor::saveAs(const std::string& name)
+bool MapEditor::saveAs(const std::string& name, const std::string& folder)
 {
     if (const auto problem = me::mapNameProblem(name)) {
         errorText_ = format(NOX_TR("editor.error.cant_save_as", "Can't save as \"{name}\": {why}"), {{"name", name}, {"why", *problem}});
@@ -361,9 +461,10 @@ bool MapEditor::saveAs(const std::string& name)
             side.origin = doc_.origin.name;
             side.originStock = doc_.origin.stock;
         }
-        const auto paths = me::saveDocument(doc_, things_, ctx_.mapsDir, name, &side);
+        const auto paths = me::saveDocument(doc_, things_, folderPath(folder), name, &side);
         sidecar_ = side;
         docName_ = name;
+        docFolder_ = folder;
         docPath_ = paths.map;
         history_.markSaved();
         settings_.addRecent(pathText(paths.map));
@@ -406,8 +507,13 @@ void MapEditor::autosave()
         if (!nox::isPlainFileName(name)) {
             name = "untitled"; // (a session host's map name isn't ours to make a path of: "..\x")
         }
-        std::ofstream(dir / (name + ".map"), std::ios::binary | std::ios::trunc)
-            .write(reinterpret_cast<const char*>(files.map.data()), static_cast<std::streamsize>(files.map.size()));
+        // (Whole or not at all: the last copy stays if this one can't be written. The script's source, and what is being
+        // typed in it, are in the sidecar beside it.)
+        nox::replaceFileBytes(dir / (name + ".map"), files.map);
+        me::Sidecar side = sidecar_;
+        scriptPanel_->storeForRecovery(side);
+        const std::string text = side.toJson();
+        nox::replaceFileBytes(dir / (name + ".nxe"), std::span(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
         status(NOX_TR("editor.status.autosaved", "Autosaved a recovery copy"));
     } catch (const std::exception& ex) {
         status(format(NOX_TR("editor.status.autosave_failed", "Autosave failed: {error}"), {{"error", ex.what()}}));
@@ -520,6 +626,7 @@ bool MapEditor::perform(const me::Op& op)
     viewAfterOp(op);
     selectionAt_.erase(selectionAt_.upper_bound(before), selectionAt_.end()); // (the undone tail is gone)
     selectionAt_[before] = selection_;
+    selectionAt_.erase(selectionAt_.begin(), selectionAt_.lower_bound(history_.dropped())); // (the steps the history let go)
     locks_.touch(self_, SDL_GetTicks());
     selection_.prune(doc_);
     changedMs_ = SDL_GetTicks();
@@ -901,11 +1008,14 @@ void MapEditor::registerCommands()
         [this] { guarded(Pending::New, [this] { newOpen_ = true; }); });
     add("file.open", NOX_TRC("editor.cmd.file.open.label", "Open..."), "File", "Ctrl+O", NOX_TRC("editor.cmd.file.open.help", "Open a map from the maps folder, or any .map / .nxz file."),
         [this] { guarded(Pending::Open, [this] { refreshMapList(); openOpen_ = true; }); });
-    add("file.save", NOX_TRC("editor.cmd.file.save.label", "Save"), "File", "Ctrl+S", NOX_TRC("editor.cmd.file.save.help", "Save the map (.map, .nxz and the editor's .nxe) into the maps folder."), [this] { save(); });
-    add("file.saveAs", NOX_TRC("editor.cmd.file.save_as.label", "Save As..."), "File", "Ctrl+Shift+S", NOX_TRC("editor.cmd.file.save_as.help", "Save under a new name. Stock maps' names are refused."), [this] {
+    add("file.save", NOX_TRC("editor.cmd.file.save.label", "Save"), "File", "Ctrl+S", NOX_TRC("editor.cmd.file.save.help", "Save the map (.map, .nxz and the editor's .nxe) into its folder."), [this] { save(); });
+    add("file.saveAs", NOX_TRC("editor.cmd.file.save_as.label", "Save As..."), "File", "Ctrl+Shift+S", NOX_TRC("editor.cmd.file.save_as.help", "Save under a new name or in another folder. Stock maps' names are refused."), [this] {
         std::snprintf(nameBuf_, sizeof nameBuf_, "%s", saveAsOffer().c_str());
         saveAsOpen_ = true;
     });
+    add("file.moveToMaps", NOX_TRC("editor.cmd.file.move_to_maps.label", "Move to Nox Maps..."), "File", "",
+        NOX_TRC("editor.cmd.file.move_to_maps.help", "A map kept in one of your own folders is finished: save it in the Nox maps folder and remove it from yours."),
+        [this] { moveOpen_ = true; }, [this] { return !session_ && !docFolder_.empty() && !saveNeedsName(); });
     add("file.validate", NOX_TRC("editor.cmd.file.validate.label", "Validate"), "File", "F7", NOX_TRC("editor.cmd.file.validate.help", "Check the map against what the game accepts (the Problems panel)."), [this] {
         validatedRevision_ = ~0ull;
         changedMs_ = 0;
@@ -1063,6 +1173,8 @@ void MapEditor::registerCommands()
     layerCmd("view.labelExtents", NOX_TRC("editor.cmd.view.label_extents.label", "Labels: Extents"), "", &editor::Layers::labelExtents, false);
     layerCmd("view.facing", NOX_TRC("editor.cmd.view.facing.label", "Facing Arrows"), "", &editor::Layers::facing, false);
     layerCmd("view.markDisabled", NOX_TRC("editor.cmd.view.mark_disabled.label", "Mark Disabled Objects"), "", &editor::Layers::markDisabled, false);
+    add("view.simple", NOX_TRC("editor.cmd.view.simple.label", "Simple View"), "View", "Ctrl+Shift+F", NOX_TRC("editor.cmd.view.simple.help", "Switches between the map's art and flat shapes."),
+        [this] { settings_.layers.view = settings_.layers.view ? 0 : 1; }, {}, [this] { return settings_.layers.view == 1; });
     layerCmd("view.schematic", NOX_TRC("editor.cmd.view.schematic.label", "Schematic Overlay"), "Ctrl+F", &editor::Layers::schematic, false);
     add("view.extents", NOX_TRC("editor.cmd.view.extents.label", "Extents: Hidden / Colliding / All"), "View", "F8", NOX_TRC("editor.cmd.view.extents.help", "Cycles the collision shapes shown."),
         [this] { settings_.layers.extents = (settings_.layers.extents + 1) % 3; }, {}, [this] { return settings_.layers.extents != 0; });
@@ -1086,9 +1198,9 @@ void MapEditor::registerCommands()
     toolCmd("tool.select", NOX_TRC("editor.cmd.tool.select.label", "Select"), "1", Tool::Select, NOX_TRC("editor.cmd.tool.select.help", "Click, Shift-click to add, Ctrl-click to remove; drag to box-select or move."));
     toolCmd("tool.wall", NOX_TRC("editor.cmd.tool.wall.label", "Wall Tool"), "2", Tool::Wall, NOX_TRC("editor.cmd.tool.wall.help", "Draw, place, line, rectangle, outline and erase walls; wall properties."));
     toolCmd("tool.floor", NOX_TRC("editor.cmd.tool.floor.label", "Floor Tool"), "3", Tool::Floor, NOX_TRC("editor.cmd.tool.floor.help", "The floor brush: paint, erase, replace, fill, smooth, with auto-edges."));
-    toolCmd("tool.object", NOX_TRC("editor.cmd.tool.object.label", "Object Tool"), "4", Tool::Object, NOX_TRC("editor.cmd.tool.object.help", "Objects from the content browser (P2c)."));
-    toolCmd("tool.waypoint", NOX_TRC("editor.cmd.tool.waypoint.label", "Waypoint Tool"), "5", Tool::Waypoint, NOX_TRC("editor.cmd.tool.waypoint.help", "Place waypoints, link them (one way or both), unlink, move."));
-    toolCmd("tool.edge", NOX_TRC("editor.cmd.tool.edge.label", "Edge Tool"), "6", Tool::Edge, NOX_TRC("editor.cmd.tool.edge.help", "Floor edges by hand: add, remove, or auto-edge where clicked."));
+    toolCmd("tool.edge", NOX_TRC("editor.cmd.tool.edge.label", "Edge Tool"), "4", Tool::Edge, NOX_TRC("editor.cmd.tool.edge.help", "Floor edges by hand: add, remove, or auto-edge where clicked."));
+    toolCmd("tool.object", NOX_TRC("editor.cmd.tool.object.label", "Object Tool"), "5", Tool::Object, NOX_TRC("editor.cmd.tool.object.help", "Objects from the content browser (P2c)."));
+    toolCmd("tool.waypoint", NOX_TRC("editor.cmd.tool.waypoint.label", "Waypoint Tool"), "6", Tool::Waypoint, NOX_TRC("editor.cmd.tool.waypoint.help", "Place waypoints, link them (one way or both), unlink, move."));
     toolCmd("tool.polygon", NOX_TRC("editor.cmd.tool.polygon.label", "Polygon Tool"), "7", Tool::Polygon, NOX_TRC("editor.cmd.tool.polygon.help", "Draw polygons, drag, insert and delete their corners, move them."));
     add("tool.toggle", NOX_TRC("editor.cmd.tool.toggle.label", "Previous Tool"), "Tools", "`", NOX_TRC("editor.cmd.tool.toggle.help", "Back to the tool used before."), [this] { std::swap(tool_, lastTool_); });
     add("tool.eyedropper", NOX_TRC("editor.cmd.tool.eyedropper.label", "Eyedropper"), "Tools", "I",
@@ -1288,7 +1400,11 @@ void MapEditor::runStep(std::string step)
     } else if (step.starts_with("open:")) {
         open(fs::path(reinterpret_cast<const char8_t*>(step.c_str() + 5)));
     } else if (step.starts_with("save-as:")) {
-        saveAs(step.substr(8));
+        saveAs(step.substr(8), docFolder_);
+    } else if (step.starts_with("map-folder:")) {
+        // Tests: a map folder of the user's own, and Save's from here on.
+        addMapFolder(editor::u8path(step.substr(11)));
+        docFolder_ = settings_.saveFolder = saveAsFolder_;
     } else if (step == "new") {
         newDocument(newOptions_);
     } else if (const auto mm = numbersAfter(step, "mouse:", 2)) {
@@ -1312,23 +1428,51 @@ void MapEditor::runStep(std::string step)
         e.button.y = testMouseY_;
         SDL_PushEvent(&e);
     } else if (step.starts_with("text:")) {
-        // Tests: text typed (into what has the keyboard), as SDL would bring it.
-        testText_.push_back(step.substr(5));
-        SDL_Event e{};
-        e.type = SDL_EVENT_TEXT_INPUT;
-        e.text.windowID = SDL_GetWindowID(ctx_.window);
-        e.text.text = testText_.back().c_str();
-        SDL_PushEvent(&e);
+        // Tests: text typed (into what has the keyboard), as SDL would bring it: only to a window
+        // whose text input is on (SDL drops typed text otherwise; keys still come).
+        // (No window has the keyboard on a desktop not shown: ImGui's backend then leaves text
+        // input as it is, on or off.)
+        SDL_Window* to = SDL_GetKeyboardFocus() ? SDL_GetKeyboardFocus() : ctx_.window;
+        if (!SDL_GetKeyboardFocus()) {
+            SDL_Log("editor-run: \"%s\": no window has the keyboard", step.c_str());
+        }
+        if (!SDL_TextInputActive(to)) {
+            SDL_Log("editor-run: \"%s\" not typed: text input is off", step.c_str());
+        } else {
+            testText_.push_back(step.substr(5));
+            SDL_Event e{};
+            e.type = SDL_EVENT_TEXT_INPUT;
+            e.text.windowID = SDL_GetWindowID(to);
+            e.text.text = testText_.back().c_str();
+            SDL_PushEvent(&e);
+        }
     } else if (step.starts_with("key:")) {
-        // Tests: a key pressed and let go ("key:Return", "key:Tab", "key:Escape": SDL's names).
+        // Tests: a key pressed and let go ("key:Return", "key:Tab", "key:Escape": SDL's names),
+        // "ctrl+" / "shift+" / "alt+" before the name held with it ("key:ctrl+F").
+        std::string_view name = std::string_view(step).substr(4);
+        static constexpr std::pair<std::string_view, SDL_Keymod> kMods[] = {{"ctrl+", SDL_KMOD_LCTRL}, {"shift+", SDL_KMOD_LSHIFT}, {"alt+", SDL_KMOD_LALT}};
+        SDL_Keymod mod = SDL_KMOD_NONE;
+        for (bool more = true; more;) {
+            more = false;
+            for (const auto& [prefix, bit] : kMods) {
+                if (name.size() > prefix.size() && name.starts_with(prefix)) {
+                    mod |= bit;
+                    name.remove_prefix(prefix.size());
+                    more = true;
+                }
+            }
+        }
+        const std::string keyName(name);
         SDL_Event e{};
         e.type = SDL_EVENT_KEY_DOWN;
         e.key.windowID = SDL_GetWindowID(ctx_.window);
-        e.key.key = SDL_GetKeyFromName(step.c_str() + 4);
+        e.key.key = SDL_GetKeyFromName(keyName.c_str());
         e.key.scancode = SDL_GetScancodeFromKey(e.key.key, nullptr);
+        e.key.mod = mod;
         e.key.down = true;
         SDL_PushEvent(&e);
         e.type = SDL_EVENT_KEY_UP;
+        e.key.mod = SDL_KMOD_NONE; // (the modifiers let go with it)
         e.key.down = false;
         SDL_PushEvent(&e);
     } else if (step == "window-close") {
@@ -1368,8 +1512,8 @@ void MapEditor::runStep(std::string step)
             e.stockClient = stock != 0;
             e.player = player != 0;
             e.id = static_cast<std::uint16_t>(0x7000 + live_.size());
-            if (const auto* def = type[0] ? things_.findThing(type) : nullptr) {
-                e.typeId = static_cast<std::uint16_t>(def - things_.things.data() + 1);
+            if (type[0]) {
+                e.typeId = things_.typeId(type);
             }
             e.direction = static_cast<std::uint8_t>(dir);
             e.animState = static_cast<std::uint8_t>(state);
@@ -1510,6 +1654,9 @@ void MapEditor::frame()
         openOpen_ = false;
         guarded(Pending::Open, [this, path] { open(path); });
     }
+    if (const auto folder = folderPick_.take()) {
+        addMapFolder(editor::u8path(*folder));
+    }
     if (styleDirty_) {
         styleDirty_ = false;
         imgui_->setStyle(settings_.uiScale, settings_.theme);
@@ -1547,9 +1694,8 @@ void MapEditor::frame()
         // A stroke previews in the working copy itself: the session's news wait till it's done.
         session_->setHold(strokeActive() || wallPreviewUndo_.has_value()); // (strokeActive: a drag's live preview too)
     }
-    static std::string shownTitle;
-    if (const std::string t = title(); t != shownTitle) {
-        shownTitle = t;
+    if (const std::string t = title(); t != shownTitle_) {
+        shownTitle_ = t;
         SDL_SetWindowTitle(ctx_.window, t.c_str());
     }
 }

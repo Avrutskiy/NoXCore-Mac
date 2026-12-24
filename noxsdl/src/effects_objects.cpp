@@ -10,6 +10,8 @@
 #include "effects.hpp"
 #include "effects_draw.hpp"
 
+#include "noxcore/server/physics.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -23,13 +25,6 @@ std::uint8_t directionOf(float x, float y)
 {
     const double turns = std::atan2(static_cast<double>(y), static_cast<double>(x)) / (2 * std::numbers::pi);
     return static_cast<std::uint8_t>(static_cast<int>(std::lround(turns * 256)) & 0xFF);
-}
-
-/// sincosTable16 entry: (cos, sin) x 16, rounded.
-std::pair<int, int> direction16(int index)
-{
-    const double a = 2 * std::numbers::pi * index / 256.0;
-    return {static_cast<int>(std::lround(16 * std::cos(a))), static_cast<int>(std::lround(16 * std::sin(a)))};
 }
 
 constexpr std::uint8_t kFull = 255;
@@ -78,10 +73,15 @@ void Effects::addTwinkle(const SparkType& type, int x, int y, int z, int zBase, 
     s.lightColor = light;
 }
 
-std::optional<LightSource> Effects::drawableLight(std::uint16_t netCode) const
+std::optional<LightSource> Effects::drawableLight(std::uint16_t netCode, bool even) const
 {
     const auto it = drawableFx_.find(netCode);
-    return it != drawableFx_.end() ? it->second.light : std::nullopt;
+    if (it == drawableFx_.end() || !it->second.light) {
+        return std::nullopt;
+    }
+    LightSource light = *it->second.light;
+    light.intensity = even ? it->second.evenLight : light.intensity;
+    return light;
 }
 
 std::optional<float> Effects::drawableZ(std::uint16_t netCode, std::uint16_t typeId) const
@@ -254,7 +254,7 @@ void Effects::stepDrawables(std::uint32_t frame)
         } else if (update == UpdateFn::DeathBallCharge) {
             // updDrawDBallCharge: green orbs drawn in from around it, ten tries at 50% a frame.
             for (int i = 0; i < 10; ++i) {
-                const auto [c, s] = direction16(random(0, 255));
+                const auto [c, s] = nox::server::sinCos16(random(0, 255));
                 const int r = random(2, 8);
                 const int sx = ix + c * r;  // the table is x16: 32-128 units out
                 const int sy = iy + s * r;
@@ -282,10 +282,13 @@ void Effects::stepDrawables(std::uint32_t frame)
             // updDrawManabombCharge: violet sparks popping up all over the blast radius, and in its first 10
             // frames, every other frame, five pairs of orbs spiralling in from the edge.
             const int radius = manaBombOutRadius_; // (gamedata ManaBombOutRadius: setGameData)
+            if (!a.lingering) {
+                manaCharges_[netCode] = {ix, iy, frame};
+            }
             if ((frame & 1) && frame - d.firstSeen < 10) {
                 // Five spawn angles 51 apart, turned by the frame so each pair starts somewhere new.
                 for (int angle = static_cast<int>(frame % 51); angle < 256; angle += 51) {
-                    const auto [c, s] = direction16(angle);
+                    const auto [c, s] = nox::server::sinCos16(angle);
                     const int sx = c * (radius >> 4) + ix;  // the table is x16, the radius / 16: on the edge
                     const int sy = s * (radius >> 4) + iy;
                     for (const bool clockwise : {false, true}) {
@@ -302,7 +305,7 @@ void Effects::stepDrawables(std::uint32_t frame)
             if (const SparkType* type = spark("VioletSpark")) {
                 for (int i = 0; i < 20; ++i) {
                     const int r = std::min(random(0, radius) + radius / 4, radius);  // from a quarter of the radius out to the edge
-                    const auto [c, s] = direction16(random(0, 255));
+                    const auto [c, s] = nox::server::sinCos16(random(0, 255));
                     Spark& sp = addSpark(*type, c * r / 16 + ix, s * r / 16 + iy, frame);
                     sp.angle = 0;
                     sp.speed = 0;
@@ -321,6 +324,8 @@ void Effects::stepDrawables(std::uint32_t frame)
             light.color = draw == DrawFn::Magic ? Rgb{200, 200, 255} : Rgb{255, 180, 50};
             light.intensity = static_cast<float>(random(0, 100));
             d.light = light;
+            // (43 on average, as the picks are once capped, give or take 10.)
+            d.evenLight += (std::min(light.intensity, LightSource::kMaxIntensity) - d.evenLight) * 0.1f;
         } else if (draw == DrawFn::Pixie) {
             // Bobs up and down at random between 0 and 35 units.
             if (random(0, 100) < 50) {

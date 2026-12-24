@@ -51,9 +51,11 @@ local MONSTERS: any = { monsters = true, alive = true }
 local quiet = false
 -- A cast a power makes (split, echo): not heard as the hero's own again.
 local casting = false
--- The monsters a burst hit (explode): their deaths burst no more.
-local burstHit: { [number]: boolean } = {}
-local burstCount = 0
+-- The monsters a power's own hit killed: their deaths burst no more (explode). One it only hurt
+-- bursts as any other when a later hit kills it.
+local quietHits: { number } = {}
+local quietKills: { [number]: boolean } = {}
+local quietCount = 0
 -- The things a power made that spare their own hero (trail's flames, undying's ring): id -> its
 -- hero's unit.
 local spareOf: { [number]: number } = {}
@@ -92,22 +94,34 @@ local function spareMade(unit: number, mark: any, list: { number }?)
 	end
 end
 
+-- A power's own damage (nox.damage, nox.damageAt with its arguments), dealt at once: quiet, and
+-- the monsters it killed noted (their deaths are told after). What went wrong, if anything.
+local function dealQuiet(deal: any, ...: any): any
+	quiet = true
+	local ok, err = pcall(deal, ...)
+	quiet = false
+	-- (let go now and then: a minion's death is never asked for)
+	if quietCount >= 400 then
+		table.clear(quietKills)
+		quietCount = 0
+	end
+	for _, id in quietHits do
+		if not quietKills[id] and not nox.living(id) then
+			quietKills[id] = true
+			quietCount += 1
+		end
+	end
+	table.clear(quietHits)
+	return if ok then nil else err
+end
+
 -- ---- A hero's hit on one of the mod's monsters (combat.luau)
 
 -- The hit's extra factor (1: none); `factor` what the hit is scaled by already, `cause`
 -- onDamage's (the weapon's hits: its blow, or its bow's own arrow: affixes.byWeapon).
 function uniquePowers.dealt(h: any, target: number, m: any, weapon: number?, kind: number, amount: number, factor: number, cause: string): number
 	if quiet then
-		-- (a power's own hit: the monster's death from it bursts no more; the list let go now and
-		-- then, its older entries long past)
-		if burstCount >= 400 then
-			table.clear(burstHit)
-			burstCount = 0
-		end
-		if not burstHit[target] then
-			burstHit[target] = true
-			burstCount += 1
-		end
+		table.insert(quietHits, target)
 		return 1
 	end
 	local p = h.bonus and h.bonus.powers
@@ -254,9 +268,7 @@ function uniquePowers.taken(h: any, who: number?, source: number?, weapon: numbe
 			count(h, "thorns")
 			nox.after(1, function()
 				if nox.living(who) and nox.present(unit) then
-					quiet = true
-					pcall(nox.damage, who, unit, back, 0)
-					quiet = false
+					dealQuiet(nox.damage, who, unit, back, 0)
 				end
 			end)
 		end
@@ -324,10 +336,10 @@ local burstFrame = -1
 local burstsNow = 0
 
 function uniquePowers.killed(m: any, e: any)
-	local fromBurst = burstHit[e.id] == true
-	if fromBurst then
-		burstHit[e.id] = nil
-		burstCount -= 1
+	local byPower = quietKills[e.id] == true
+	if byPower then
+		quietKills[e.id] = nil
+		quietCount -= 1
 	end
 	local h = killerOf(e.by)
 	if not h then
@@ -339,7 +351,7 @@ function uniquePowers.killed(m: any, e: any)
 	end
 	local now = nox.frame()
 	local ex = p.explode
-	if ex and not fromBurst then
+	if ex and not byPower then
 		if burstFrame ~= now then
 			burstFrame, burstsNow = now, 0
 		end
@@ -348,10 +360,8 @@ function uniquePowers.killed(m: any, e: any)
 			count(h, "explode")
 			local damage = math.max(1, math.floor((m.base or 10) * ex.pct / 100 + 0.5))
 			nox.effect(0x85, e.x, e.y) -- (MSG_FX_EXPLOSION)
-			quiet = true
-			local ok, err = pcall(nox.damageAt, e.x, e.y, ex.reach, ex.reach // 2, damage, 7, h.unit, nil, true)
-			quiet = false
-			if not ok then
+			local err = dealQuiet(nox.damageAt, e.x, e.y, ex.reach, ex.reach // 2, damage, 7, h.unit, nil, true)
+			if err ~= nil then
 				nox.log("deep_delve: a burst not dealt: " .. tostring(err))
 			end
 		end
@@ -387,6 +397,16 @@ local function aimOf(target: number?, x: number, y: number): (number, number)
 	return x, y
 end
 
+-- `fn` run with `casting` on, off again after it even if it fails (its error goes on).
+local function whileCasting(fn: () -> ())
+	casting = true
+	local ok, why = pcall(fn)
+	casting = false
+	if not ok then
+		error(why, 0)
+	end
+end
+
 function uniquePowers.cast(caster: number, spell: any, target: number?, x: number, y: number)
 	if casting or type(spell) ~= "string" then
 		return
@@ -404,18 +424,18 @@ function uniquePowers.cast(caster: number, spell: any, target: number?, x: numbe
 		local dx, dy = ax - cx, ay - cy
 		local dist = math.max(80, math.sqrt(dx * dx + dy * dy))
 		local angle = math.atan2(dy, dx)
-		casting = true
-		for i = 1, sp.extra do
-			local side = if i % 2 == 1 then 1 else -1
-			local a = angle + side * math.ceil(i / 2) * sp.spread * math.pi / 128
-			local mark = nox.newMark()
-			if nox.cast("SPELL_FIREBALL", caster, nil, cx + dist * math.cos(a), cy + dist * math.sin(a), level) then
-				count(h, "split")
-				-- (sized as the hero's own Fireball at its level: casts.luau)
-				casts.cast(caster, "SPELL_FIREBALL", nox.madeSince(mark))
+		whileCasting(function()
+			for i = 1, sp.extra do
+				local side = if i % 2 == 1 then 1 else -1
+				local a = angle + side * math.ceil(i / 2) * sp.spread * math.pi / 128
+				local mark = nox.newMark()
+				if nox.cast("SPELL_FIREBALL", caster, nil, cx + dist * math.cos(a), cy + dist * math.sin(a), level) then
+					count(h, "split")
+					-- (sized as the hero's own Fireball at its level: casts.luau)
+					casts.cast(caster, "SPELL_FIREBALL", nox.madeSince(mark))
+				end
 			end
-		end
-		casting = false
+		end)
 	end
 	local ec = p.echo
 	if ec and table.find(ec.spells, spell) then
@@ -424,15 +444,15 @@ function uniquePowers.cast(caster: number, spell: any, target: number?, x: numbe
 		if s.echo >= ec.n then
 			s.echo = 0
 			local ax, ay = aimOf(target, x, y)
-			casting = true
-			local mark = nox.newMark()
-			if nox.cast(spell, caster, if target and nox.present(target) then target else nil, ax, ay, level) then
-				count(h, "echo")
-				casts.cast(caster, spell, nox.madeSince(mark))
-			else
-				count(h, "echoRefused")
-			end
-			casting = false
+			whileCasting(function()
+				local mark = nox.newMark()
+				if nox.cast(spell, caster, if target and nox.present(target) then target else nil, ax, ay, level) then
+					count(h, "echo")
+					casts.cast(caster, spell, nox.madeSince(mark))
+				else
+					count(h, "echoRefused")
+				end
+			end)
 		end
 	end
 end
@@ -529,9 +549,7 @@ local function beat(h: any)
 			local level = h.record.level.level
 			count(h, "nova")
 			nox.effect(0x87, x, y) -- (MSG_FX_COUNTERSPELL_EXPLOSION)
-			quiet = true
-			pcall(nox.damageAt, x, y, nv.reach, nv.reach // 2, nv.damage + nv.perLevel * (level - 1), 9, h.unit, nil, true)
-			quiet = false
+			dealQuiet(nox.damageAt, x, y, nv.reach, nv.reach // 2, nv.damage + nv.perLevel * (level - 1), 9, h.unit, nil, true)
 		end
 	end
 	local lw = p.lastWind
@@ -624,8 +642,8 @@ hero.onBonus(uniquePowers.refresh)
 -- A new map: the old map's things (flames, companions) went with it.
 function uniquePowers.reset()
 	table.clear(spareOf)
-	table.clear(burstHit)
-	burstCount = 0
+	table.clear(quietKills)
+	quietCount = 0
 	table.clear(seekers)
 	seekerCount = 0
 	for _, h in hero.all() do

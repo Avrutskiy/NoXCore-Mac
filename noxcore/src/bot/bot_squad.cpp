@@ -407,9 +407,15 @@ void BotSquad::balance(std::uint32_t nowMs)
     if (balancedAt_ != 0 && nowMs - balancedAt_ < kBalanceMs) {
         return;
     }
+    std::vector<std::uint32_t> mineTeams;
+    std::map<std::uint32_t, int> teams;
+    if (options_.evenTeams) {
+        teamsOf(mine, mineTeams, teams);
+    }
     if (mine.size() > allowed) {
-        // People need the place (or fewer are wanted): the newest goes.
-        Seat& s = *mine.back();
+        // People need the place (or fewer are wanted): the newest goes (in a team game kept even,
+        // the newest on the biggest team).
+        Seat& s = options_.evenTeams && !teams.empty() ? *mine[leaverOf(mineTeams, teams)] : *mine.back();
         log(people && mine.size() <= wanted_.size()
                 ? "[" + s.name + "] leaving to keep " + std::to_string(SquadOptions::kSeatsKept) + " places free (" +
                       std::to_string(*people) + " others in)"
@@ -417,6 +423,19 @@ void BotSquad::balance(std::uint32_t nowMs)
         leaveSeat(s, nowMs);
         balancedAt_ = nowMs;
         return;
+    }
+    // A team game kept even, every bot of ours in a while and none on its way out: one of ours on
+    // a team two or more ahead leaves, and the one that takes its place joins the smaller side.
+    if (options_.evenTeams && mine.size() == allowed && !teams.empty() &&
+        std::ranges::all_of(mine, [&](const Seat* s) { return s->inGameAt != 0 && nowMs - s->inGameAt > 3000; }) &&
+        std::ranges::none_of(seats_, [&](const auto& s) { return s->leaving && !s->done(nowMs); })) {
+        if (const auto i = evenerOf(mineTeams, teams)) {
+            Seat& s = *mine[*i];
+            log("[" + s.name + "] leaving to even the teams (it comes back on the smaller side)");
+            leaveSeat(s, nowMs);
+            balancedAt_ = nowMs;
+            return;
+        }
     }
     // (Signed: joinRetryAt_ may lie ahead of nowMs.)
     if (mine.size() < allowed && static_cast<std::int32_t>(nowMs - joinRetryAt_) >= 0) {
@@ -473,6 +492,13 @@ void BotSquad::remove(std::size_t count, std::uint32_t nowMs)
 
 void BotSquad::setWanted(const std::vector<std::uint8_t>& classes, std::uint32_t nowMs)
 {
+    // (evenTeams: nobody sent away here; balance() takes the count down a bot at a time, choosing
+    // by team, and fills it by the classes short.)
+    if (options_.evenTeams) {
+        wanted_ = classes;
+        balancedAt_ = 0;
+        return;
+    }
     std::map<std::uint8_t, int> want;
     for (const auto c : classes) {
         ++want[c];
@@ -532,20 +558,109 @@ std::string BotSquad::voice() const
     return v ? v->name : std::string{};
 }
 
-void BotSquad::announce(const std::string& why, std::uint32_t nowMs)
+void BotSquad::announce(const std::string& why, std::uint32_t nowMs, bool quiet)
 {
     log("leaving: " + why);
-    // The voice alone says so; the rest just go.
-    leaveAt_ = say("The bots are leaving: " + why + ".", nowMs) ? nowMs + 1500 // (time for the line to get out)
-                                                                 : nowMs;      // (not in to say it)
+    // The voice alone says so (unless quiet); the rest just go.
+    leaveAt_ = !quiet && say("The bots are leaving: " + why + ".", nowMs) ? nowMs + 1500 // (time for the line to get out)
+                                                                           : nowMs;      // (not in to say it, or quiet)
 }
 
-void BotSquad::leaveAll(const std::string& reason, std::uint32_t nowMs)
+void BotSquad::leaveAll(const std::string& reason, std::uint32_t nowMs, bool quiet)
 {
     wanted_.clear();
     if (leaveAt_ == 0 && !quitting_) {
-        announce(reason, nowMs);
+        announce(reason, nowMs, quiet);
     }
+}
+
+std::vector<std::string> BotSquad::serials() const
+{
+    std::vector<std::string> out;
+    out.reserve(seats_.size());
+    for (const auto& s : seats_) {
+        out.push_back(s->serial);
+    }
+    return out;
+}
+
+void BotSquad::teamsOf(const std::vector<Seat*>& mine, std::vector<std::uint32_t>& mineTeams, std::map<std::uint32_t, int>& teams) const
+{
+    mineTeams.clear();
+    teams.clear();
+    for (const Seat* s : mine) {
+        const auto& c = s->bot->client();
+        const auto* me = s->started && c.stage() == Stage::InGame ? c.world().player(c.netCode()) : nullptr;
+        mineTeams.push_back(me ? me->team : 0);
+    }
+    if (!listener_ || listener_->bot->client().stage() != Stage::InGame) {
+        return;
+    }
+    const auto& w = listener_->bot->client().world();
+    for (const auto& [id, t] : w.teams()) {
+        teams.try_emplace(id, 0);
+    }
+    for (const auto& [netCode, p] : w.players()) {
+        if (p.team != 0) {
+            ++teams[p.team];
+        }
+    }
+}
+
+std::size_t BotSquad::leaverOf(const std::vector<std::uint32_t>& mine, const std::map<std::uint32_t, int>& teams)
+{
+    if (mine.empty()) {
+        return 0;
+    }
+    // Not on a side yet (joining): it takes no team's place, the newest such goes first.
+    for (std::size_t i = mine.size(); i-- > 0;) {
+        if (mine[i] == 0) {
+            return i;
+        }
+    }
+    // The biggest team with one of ours (a tie: the one with more of ours), its newest of ours.
+    std::optional<std::uint32_t> pick;
+    int pickPlayers = -1;
+    int pickOurs = -1;
+    for (const auto& [team, players] : teams) {
+        const int ours = static_cast<int>(std::ranges::count(mine, team));
+        if (ours > 0 && (players > pickPlayers || (players == pickPlayers && ours > pickOurs))) {
+            pick = team;
+            pickPlayers = players;
+            pickOurs = ours;
+        }
+    }
+    if (pick) {
+        for (std::size_t i = mine.size(); i-- > 0;) {
+            if (mine[i] == *pick) {
+                return i;
+            }
+        }
+    }
+    return mine.size() - 1;
+}
+
+std::optional<std::size_t> BotSquad::evenerOf(const std::vector<std::uint32_t>& mine, const std::map<std::uint32_t, int>& teams)
+{
+    if (teams.size() < 2) {
+        return std::nullopt;
+    }
+    const auto [least, most] = std::ranges::minmax_element(teams, {}, &std::pair<const std::uint32_t, int>::second);
+    if (most->second - least->second < 2) {
+        return std::nullopt;
+    }
+    // (The first of the biggest, as minmax_element gives it; another as big with ours would do too.)
+    for (const auto& [team, players] : teams) {
+        if (players != most->second) {
+            continue;
+        }
+        for (std::size_t i = mine.size(); i-- > 0;) {
+            if (mine[i] == team) {
+                return i;
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 bool BotSquad::say(const std::string& text, std::uint32_t nowMs)
@@ -645,6 +760,20 @@ void BotSquad::tick(std::uint32_t nowMs)
         }
         noteFailed(s, nowMs);
     }
+    // The rest is for people to notice, not for every datagram: 20 times a second (tick may be
+    // called every few milliseconds).
+    if (!overseenAt_ || nowMs - *overseenAt_ >= 50) {
+        overseenAt_ = nowMs;
+        oversee(nowMs);
+    }
+    sayPending(nowMs);
+}
+
+// tick()'s steps, in its order.
+
+/// The squad as a whole: roles, who has a hard time, the people here, how many bots should be.
+void BotSquad::oversee(std::uint32_t nowMs)
+{
     assignRoles();
     // Who's having a hard time against us: the easy bots go easy on them.
     const auto struggling = strugglers(nowMs);
@@ -661,10 +790,7 @@ void BotSquad::tick(std::uint32_t nowMs)
     noteStillness(nowMs);
     countPeople(nowMs);
     balance(nowMs);
-    sayPending(nowMs);
 }
-
-// tick()'s steps, in its order.
 
 /// The bot that listens this tick (tick()'s comment), noting the game's player limit.
 const BotSquad::Seat* BotSquad::chooseListener()
@@ -826,8 +952,8 @@ void BotSquad::seatEvents(Seat& s, const Seat* listener, std::uint32_t nowMs)
             if (e.attacker != 0 && e.attacker == e.netCode) {
                 // Killed themselves: with what (a thing, or a kind of damage).
                 // killKind 1: `weapon` is a thing type (index + 1); otherwise a kind of damage.
-                const bool thing = e.killKind == 1 && e.weapon > 0 && e.weapon <= things_.things.size();
-                log("  (by " + (thing ? things_.things[e.weapon - 1u].name : "damage type " + std::to_string(e.weapon)) +
+                const auto* thing = e.killKind == 1 ? things_.byTypeId(e.weapon) : nullptr;
+                log("  (by " + (thing ? thing->name : "damage type " + std::to_string(e.weapon)) +
                     ", kind " + std::to_string(e.killKind) + ")");
             }
             break;
@@ -1209,9 +1335,8 @@ std::vector<SquadBotStatus> BotSquad::status() const
             // A player by name, a creature by its kind.
             const auto* t = c.world().player(brain->target());
             const auto* d = c.world().drawable(brain->target());
-            st.target = t                                                        ? t->name
-                        : d && d->typeId > 0 && d->typeId <= things_.things.size() ? things_.things[d->typeId - 1u].name
-                                                                                   : "?";
+            const auto* kind = d ? things_.byTypeId(d->typeId) : nullptr;
+            st.target = t ? t->name : kind ? kind->name : "?";
         }
         // Position: the bot's own drawable when it has one, else the client's own position().
         if (const auto* d = c.world().drawable(c.netCode())) {

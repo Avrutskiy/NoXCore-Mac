@@ -131,6 +131,10 @@ public:
     void useModData(const std::filesystem::path& dataDir);
     /// The mod project's data again (a play-test's end put the install's back).
     void reapplyModData();
+    /// (game_data_swap.hpp) The game's tables are about to change: its workers that read them end, and what it kept by the
+    /// types' numbers goes. Then, changed: the content browser made again over them.
+    void gameDataChanging();
+    void gameDataChanged();
     /// Opens the start dialog (New / Open / Recent) over the current, untouched blank map.
     void showStart() { startOpen_ = true; }
     void handleEvent(const SDL_Event& event);
@@ -286,7 +290,18 @@ private:
     void newDocument(const nox::mapedit::NewMapOptions& options);
     void resetDocumentState();
     bool save();
-    bool saveAs(const std::string& name);
+    /// Saved as `name` into `folder` (one of the user's map folders; empty: the game's maps folder).
+    bool saveAs(const std::string& name, const std::string& folder);
+    /// The map saved in the game's maps folder and gone from the user's folder it was in.
+    bool moveToMaps();
+    /// docFolder_, or the game's maps folder where that's empty.
+    std::filesystem::path folderPath(const std::string& folder) const;
+    /// The user's folder picked in the system's dialog, added to the list (one already there chosen).
+    void addMapFolder(const std::filesystem::path& folder);
+    /// The Open Map dialog's list for a user's folder.
+    void showFolderMaps(const std::string& folder);
+    /// A user's folder's own name, for its tab.
+    std::string folderLabel(const std::string& folder) const;
     /// Whether Save asks for a name: none yet (a stock map's edits, a new map), or one the game's
     /// map lists can't show (over 8 characters: a map named before the limit still opens).
     bool saveNeedsName() const;
@@ -349,6 +364,8 @@ private:
     nox::mapedit::WallBrush wallBrush() const;
     nox::mapedit::FloorBrush floorBrush() const;
     nox::mapedit::AutoEdgeOptions edgeOptions() const;
+    /// The edge tool's Auto on `cells`: outward with the picked set, or by the rules.
+    nox::mapedit::Op edgeAutoOp(const std::set<nox::mapedit::TileCell>& cells);
     void eyedropper(const nox::mapedit::WorldPoint& w, bool full);
     void drawToolOverlay(ImDrawList* dl, const ImVec2& origin);
     void wallToolPanel();
@@ -364,6 +381,12 @@ private:
     /// A thumbnail of an image (decoded original), made once; null if it has none.
     SDL_Texture* thumb(const std::string& key, const std::function<std::vector<std::uint8_t>(int& w, int& h)>& build);
     SDL_Texture* floorThumb(int floor, int variant);
+    // The simple view (map_editor_simple.cpp): the map as flat shapes, its objects over it.
+    void drawSimpleMap(const std::vector<MapView::SceneSprite>& ghosts);
+    void drawSimpleObjects(ImDrawList* dl, const ImVec2& origin, const ImVec2& size);
+    /// A floor's average colour, worked out from its art once.
+    SDL_FColor floorColour(int floor);
+    std::map<int, SDL_FColor> floorColours_;
     SDL_Texture* wallThumb(int material, int facing, int variant);
     SDL_Texture* edgeThumb(int edge, int direction, int overFloor, int baseFloor);
     /// A list to pick a floor / edge set / wall material from, with thumbnails and a filter.
@@ -392,6 +415,7 @@ private:
     void openDialog();
     void newDialog();
     void saveAsDialog();
+    void moveDialog();
     void startDialog();
     void unsavedDialog();
     /// "End the session?" (hosting a session: Close Editor, the window's close button): End
@@ -424,6 +448,8 @@ private:
     nox::mapedit::LockTable locks_;
     nox::mapedit::PeerId self_ = 0;
     std::filesystem::path docPath_; ///< the file it came from or was saved to (empty: new)
+    /// The folder Save writes into: one of the user's map folders, or empty (the game's maps folder).
+    std::string docFolder_;
     std::string docName_;           ///< the name Save writes under (empty: Save asks; a stock map's edits)
     std::optional<nox::mapedit::Clip> clip_;
     std::uint64_t autosaveAt_ = 0;
@@ -515,7 +541,13 @@ private:
         std::filesystem::path path;
         bool stock = false;
     };
-    std::vector<MapEntry> mapList_;
+    std::vector<MapEntry> mapList_; ///< the game's maps folder's
+    std::vector<MapEntry> folderList_; ///< the Open Map dialog's, on a tab of the user's own folders
+    std::string openFolder_;           ///< which one (empty: mapList_ is shown)
+    std::optional<std::string> selectTab_; ///< the tab to bring to the front (as it opens, a folder just added)
+    std::string saveAsFolder_;         ///< the Save As dialog's choice
+    editor::FilePick folderPick_;
+    bool moveOpen_ = false; ///< the Move to Nox Maps dialog asked for
     std::optional<std::string> rebinding_; ///< a command waiting for its new shortcut
     Pending pending_ = Pending::None;
     std::function<void()> afterSave_;
@@ -566,7 +598,7 @@ private:
     nox::mapedit::Cell wallStart_{};
     std::optional<nox::mapedit::Op> wallPreviewUndo_; ///< undoes the stroke's preview
     nox::mapedit::FloorBrush brush_;
-    bool floorOnTop_ = false;
+    bool floorOnTop_ = true; ///< the floor brush's laps: its floor over its neighbours (the old brush's rule)
     int floorExclude_ = -1, floorOnly_ = -1, floorCover_ = -1, floorHoleTrim_ = -1;
     bool floorWallBlock_ = true;
     std::optional<nox::mapedit::FloorStroke> floorStroke_;
@@ -575,6 +607,9 @@ private:
     int edgeSet_ = 0;
     int edgeDirection_ = 0;
     int edgeFloor_ = 0;
+    bool edgeFromRules_ = false; ///< Auto by the edge rules (priority, stock edges), not outward with the picked set
+    int edgeAutoFloor_ = -1;     ///< Auto's laps show this floor (-1: the lapping tile's own)
+    bool edgeOnto_ = false;      ///< Auto onto the clicked tiles (the old editor's Auto Edge), not outward
     bool edgeMarkCustom_ = true;
     std::set<nox::mapedit::TileCell> edgeStroke_;
     std::uint32_t strokeSeed_ = 1; ///< counts strokes: the seed of their random picks (never a clock)
@@ -623,6 +658,8 @@ private:
     std::unique_ptr<ObjectTools> objects_;     ///< the content browser, object placement, the object list
     std::filesystem::path modDataDir_;         ///< (noxcpp) the open mod project's data\ made the tables' (useModData)
     void applyModData();
+    void forgetGameData();                     ///< what was kept by the types' and tiles' numbers, before other tables take their place
+    std::string shownTitle_;                   ///< the window title as last set
     std::unique_ptr<MarkerTools> markers_;     ///< waypoints, polygons, groups, map info, minimap, strings
     std::unique_ptr<PropertyPanel> props_;     ///< the objects' properties
     std::optional<PickRequest> pick_;          ///< a field's "pick in view" waiting for a click
@@ -686,7 +723,7 @@ private:
     void drawPick(ImDrawList* dl, const ImVec2& origin);
     /// Picking's mouse: true when a pick request took the frame's input.
     bool pickInput(const nox::mapedit::WorldPoint& w, bool hovered);
-    bool wallEdges_ = true;                    ///< placing or removing walls recomputes the floor edges at them
+    bool wallEdges_ = false;                   ///< placing or removing walls recomputes the floor edges at them (off by default)
     bool moveDoor_ = false;                    ///< the move being dragged grabbed a door: it moves on the grid
     void viewObjects();                        ///< the view's objects made again from the document (no rebuild)
     void viewAmbient();                        ///< the view's ambient and polygons from the document (no rebuild)

@@ -66,6 +66,7 @@
 #include "browser_screen.hpp"
 #include "gui.hpp"
 #include "join_wait.hpp"
+#include "menu_eyes.hpp"
 #include "mode_list.hpp"
 #include "options_trip.hpp"
 
@@ -199,6 +200,10 @@ public:
     /// Its text now (a download's progress).
     void updaterText(const std::string& text);
     void closeUpdaterDialog() { closeDialog(); }
+    /// (noxcpp) What's New (whats_new.hpp) over the main menu: the message box made as tall as `text`
+    /// (left-aligned), OK, and `linkText`'s button running `onLink`; either closes it, and so do
+    /// Enter and Escape (the pad's B). The pad starts on OK. (whats_new_window.cpp)
+    void whatsNewDialog(const std::string& title, const std::string& text, const std::string& linkText, std::function<void()> onLink);
     /// noxcpp's: lobby::kClientTooOldNotice in that notice (client_level_gate.hpp), for a game that
     /// wants a newer NoX Core.
     void tooOldNotice();
@@ -244,6 +249,10 @@ public:
     const std::optional<nox::io::SavedLogin>& wolLogin() const { return wolLogin_; }
     /// The login a game we host is posted to XWIS under: the WOL login, else Skip Login's
     /// generated one (lobby::xwisGuestNick, its password the nick); none in Network's list.
+    /// The WOL login's connection while there is one: a hosted game is posted on it.
+    const std::shared_ptr<nox::lobby::WolChat>& wolConnection() const { return wol_; }
+    /// Keeps the WOL login going while the menus aren't running (a game, the editor).
+    void keepWolLogin(std::uint64_t nowMs);
     const std::optional<nox::io::SavedLogin>& hostLogin() const { return wolLogin_ ? wolLogin_ : guestLogin_; }
     /// Whether the game list is Network's (LAN play: no XWIS listed, nothing posted there),
     /// not Westwood Online's (logged in, or Skip Login). --browse's list is Network's.
@@ -325,6 +334,11 @@ private:
     /// Pumps the WOL connection and acts on its news (each frame's).
     void pollWol();
     void chatEvent(const nox::lobby::WolChatSession::Event& e);
+    /// A listed game's XWIS channel asked for on the login; false when there's nothing to wait for
+    /// (no login, XWIS would refuse, in it already).
+    bool enterGameChannel(const std::string& channel);
+    /// The chosen game joined (or hosted): callbacks_.join.
+    void joinNow(const nox::client::PlayerProfile& profile);
     /// A line at the messages' end in palette colour `color`.
     void chatLine(const std::string& text, int color);
     void chatTitle(bool inLobby = true); ///< (false: as given 0)
@@ -478,32 +492,9 @@ private:
 
     gui::Gui gui_;
     std::filesystem::path windowDir_;
-    /// The background's blinking eyes (MainBG, the exe's table): each eye open for a
-    /// while (its lid not drawn), then a while blinking: its lid (BlinkEyeF / BlinkEyeD) drawn
-    /// whenever it isn't waiting, and each frame it shows a 24% chance of a rest of 4-8 frames
-    /// that pushes the wait to 60-120: so it shuts for a few frames every two to four seconds.
-    /// Stepped 30 times a second.
-    struct Eye {
-        const char* image;
-        int x, y;
-        bool open;             ///< the eye's long open spell (rec[4] 1)
-        int blinkMin, blinkMax; ///< how long a blinking spell lasts, in frames
-        int openMin, openMax;   ///< how long an open spell lasts
-        int timer;              ///< frames left of this spell
-        int rest = 0;           ///< frames of rest, each pushing the wait back (rec[10])
-        int wait = 0;           ///< frames before the lid shows again (rec[11])
-    };
-    void stepEyes();
     void drawBackground(gui::Window& w, gui::Painter& p);
-    std::array<Eye, 5> eyes_{{
-        {"BlinkEyeF", 184, 237, false, 120, 230, 105, 200, 1},
-        {"BlinkEyeD", 126, 377, true, 100, 206, 105, 196, 3},
-        {"BlinkEyeF", 455, 219, true, 100, 242, 87, 182, 5},
-        {"BlinkEyeD", 569, 313, true, 100, 197, 105, 188, 7},
-        {"BlinkEyeF", 548, 64, false, 80, 180, 132, 224, 8},
-    }};
+    MenuEyes eyes_; ///< the eyes behind the menu, stepped 30 times a second
     std::uint64_t eyesStepMs_ = 0;
-    std::uint32_t eyeSeed_ = 0xE7E5;
     std::filesystem::path gameDir_;
     std::filesystem::path saveDir_;
     std::filesystem::path saveRoot_;
@@ -608,7 +599,8 @@ private:
     int pendingSlot_ = -1;             ///< where it's saved once it works (-1: not kept)
 
     // The WOL connection and its chat.
-    std::optional<nox::lobby::WolChat> wol_; ///< the game's IChat: the login's connection
+    /// The game's IChat: the login's connection, kept through a game (a hosted one posts on it).
+    std::shared_ptr<nox::lobby::WolChat> wol_;
     bool wolLoggingIn_ = false;   ///< the login screen's "Connecting..." waits on it
     int wolState_ = 0;            ///< the WOL state: 7 the chat, 8 the game list; 0 neither
     bool wolMode_ = false;        ///< the game list came from the chat (back to it after a game)
@@ -620,7 +612,8 @@ private:
     std::optional<int> wolListWanted_;
     nox::lobby::WolLobbyLists wolLists_;
     std::string wolMotd_;         ///< the welcome's (its text table's slot 0), shown as the chat opens
-    std::optional<nox::client::PlayerProfile> joinAfterLogOff_; ///< a join waiting for the log-off
+    std::optional<nox::client::PlayerProfile> joinAfterChannel_; ///< a join waiting to be in the game's channel
+    std::uint64_t channelAskedMs_ = 0;                           ///< since when
     std::uint32_t wolRandom_ = 0x1234; ///< (randInt's picks of a lobby)
 };
 

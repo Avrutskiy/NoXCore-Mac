@@ -25,10 +25,16 @@
 //     u32 namesSize
 //     u32 sourceImages     video.idx's image count when built (0 if unknown)
 //     u32 sourceIdxCrc     CRC-32 of the video.idx it was built from (0 if unknown)
-//     u32 flags            kPackSourceKeys: the entries carry sourceKey; else 0
-//     u8[16] reserved
+//     u32 flags            kPackSourceKeys: the entries carry sourceKey; kPackSourceBoxes: the
+//                          source boxes below are there; kPackInBetweens: the in-betweens below
+//                          are there; else 0
+//     u64 boxesOffset      with kPackSourceBoxes or kPackInBetweens: the source boxes, then the
+//                          in-betweens; else 0
+//     u32 boxesCount       with kPackSourceBoxes: how many; else 0
+//     u32 inBetweens       with kPackInBetweens: how many; else 0 (reserved, zero, before them)
 //   image data: each image's stored bytes, anywhere after the header
-//   names, then the index (the writer streams the data and ends with these)
+//   names, then the index (the writer streams the data and ends with these), then the source
+//   boxes and the in-betweens if any
 //
 //   entry (64 bytes)
 //     u64 offset           stored bytes' file offset
@@ -49,6 +55,29 @@
 //     u32 sourceKey        with kPackSourceKeys: the video.idx entry the slot was made from
 //                          (bagSourceKey: its name, type and sizes), 0 if unknown; else 0
 //     u8[3] reserved
+//
+//   source box (20 bytes, in slot order, one a slot at most)
+//     u32 slot
+//     i32 offsetX, offsetY, width, height   the box of the video.bag image the slot replaces,
+//                          in original pixels, where it isn't the entry's own (an HD frame with a
+//                          crop of its own). A slot without one: the entry's own box is the
+//                          original's (every slot of a pack from before they were kept).
+//   The HD image is drawn at its own box; noxsdl cuts a thing sunk into the floor at the
+//   original's bottom (Sprite::original, game_box.hpp), where the figure's feet are.
+//   Readers that don't know them never look past the index; the version is unchanged.
+//
+//   in-between (16 bytes, right after the source boxes, by from, to, at)
+//     u32 from, to         the slots of two original frames an animation shows one after the other
+//                          (a loop's last and first too)
+//     u32 slot             the image shown between them (a slot past video.idx's images), or
+//                          kNoImage: nothing drawn (an item hidden behind the figure just then)
+//     u32 at               when, as a share of the time between the two in 1/65536ths (1-65535):
+//                          it's shown from then until the next one, or `to`
+//   What makes an animation smoother than the game's 30 Hz: the originals stay the key frames, each
+//   shown at the moment the game shows it, and these only fill the time from one to the next. Any
+//   number a gap, none for most (those play as the game plays them), found by the pair of images,
+//   not by the animation: noxsdl's in_between.hpp. Played backwards they're found by the pair the
+//   other way round. Readers that don't know them never look past the index (version unchanged).
 //
 //   A pack whose sourceIdxCrc isn't the game's video.idx's (a mod's or a translation's changed
 //   images) is refused as a whole, unless it has source keys: then each slot whose key differs
@@ -88,9 +117,11 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -106,6 +137,39 @@ inline constexpr std::uint8_t kCodecZstdGradient = 2;
 inline constexpr std::uint8_t kCodecBc7 = 3;
 inline constexpr std::uint16_t kEntryPresent = 1;
 inline constexpr std::uint32_t kPackSourceKeys = 1; ///< header flag: the entries carry sourceKey
+inline constexpr std::uint32_t kPackSourceBoxes = 2; ///< header flag: source boxes after the index
+inline constexpr std::uint32_t kPackInBetweens = 4; ///< header flag: in-betweens after the source boxes
+inline constexpr std::uint32_t kNoImage = 0xFFFFFFFFu; ///< PackInBetween::slot: nothing drawn
+
+/// An image's box in original pixels: its draw offset and logical size.
+struct PackBox {
+    std::int32_t offsetX = 0;
+    std::int32_t offsetY = 0;
+    std::int32_t width = 0;
+    std::int32_t height = 0;
+
+    bool operator==(const PackBox&) const = default;
+};
+
+/// An image shown between two original frames (see the file comment's in-between).
+struct PackInBetween {
+    static constexpr std::uint32_t kWhole = 65536; ///< `at`'s unit: this many to the whole gap
+
+    std::uint32_t from = 0; ///< the original frame before it (its slot)
+    std::uint32_t to = 0;   ///< and after it
+    std::uint32_t slot = kNoImage;
+    std::uint32_t at = 0;   ///< when it's first shown: 1 to kWhole - 1, of kWhole
+
+    bool operator==(const PackInBetween&) const = default;
+};
+
+/// The order they're kept in: by pair, then as they're shown.
+struct InBetweenOrder {
+    bool operator()(const PackInBetween& a, const PackInBetween& b) const
+    {
+        return std::tie(a.from, a.to, a.at) < std::tie(b.from, b.to, b.at);
+    }
+};
 
 /// A video.idx entry's fingerprint (FNV-1a over its name, type and the image's 16- and 8-bit
 /// sizes; never 0): what a slot's sourceKey holds.
@@ -147,6 +211,9 @@ struct PackImage {
     /// Reading a kCodecBc7 entry: filled, and `rgba` is level 0 decoded unless the read asked for
     /// the blocks only. Empty for the other codecs.
     std::vector<std::vector<std::uint8_t>> bc7;
+    /// The box of the video.bag image this one replaces, where it isn't this one's own (see the
+    /// file comment's source box); unset: this one's own box is the original's.
+    std::optional<PackBox> original;
 
     /// A video.bag image at its own resolution.
     static PackImage fromDecoded(const DecodedImage& image, std::string name);
@@ -173,8 +240,15 @@ struct PackEntry {
     std::uint16_t flags = 0;
     std::uint8_t levels = 0; ///< kCodecBc7: mip levels stored
     std::uint32_t sourceKey = 0; ///< the video.idx entry it was made from (bagSourceKey), 0 unknown
+    /// The box of the video.bag image the slot replaces, where it isn't the entry's own (the
+    /// file comment's source box; not in the 64 bytes); unset: the entry's own box is the original's.
+    std::optional<PackBox> sourceBox;
 
     bool present() const { return (flags & kEntryPresent) != 0; }
+    /// Its own box: where and how big the image is drawn.
+    PackBox box() const { return {offsetX, offsetY, width, height}; }
+    /// The original (video.bag) image's box: what the game's own logic goes by.
+    PackBox originalBox() const { return sourceBox.value_or(box()); }
 };
 
 /// An image compressed and ready to write: its entry (offset and name fields aside) and bytes.
@@ -204,7 +278,13 @@ public:
     std::uint32_t sourceIdxCrc() const { return sourceIdxCrc_; }
     /// Whether its entries carry sourceKey (kPackSourceKeys).
     bool sourceKeys() const { return (flags_ & kPackSourceKeys) != 0; }
+    /// Whether it keeps source boxes (kPackSourceBoxes): the entries' sourceBox where they have one.
+    bool sourceBoxes() const { return (flags_ & kPackSourceBoxes) != 0; }
     const PackEntry& entry(std::size_t index) const { return entries_.at(index); }
+    /// Its in-betweens (kPackInBetweens), by from, to and at; and those from one image to another,
+    /// in the order they're shown (none for most pairs).
+    std::span<const PackInBetween> inBetweens() const { return inBetweens_; }
+    std::span<const PackInBetween> inBetweens(std::uint32_t from, std::uint32_t to) const;
     std::string_view name(std::size_t index) const;
 
     /// The image in slot `index`, or nullopt if the slot is empty. With `verify`, checks the
@@ -223,6 +303,7 @@ private:
     std::ifstream file_;
     std::uint64_t fileSize_ = 0; ///< (what the index's offsets and sizes are checked against)
     std::vector<PackEntry> entries_;
+    std::vector<PackInBetween> inBetweens_;
     std::string names_;
     struct NameIndex {
         std::once_flag made;
@@ -252,6 +333,14 @@ public:
     /// A filled slot's sourceKey (bagSourceKey of the video.idx entry it was made from), after its
     /// put (an empty slot's is ignored); any key set marks the pack kPackSourceKeys.
     void setSourceKey(std::uint32_t index, std::uint32_t key);
+    /// A filled slot's original (video.bag) box, after its put (an empty slot's is ignored). Kept
+    /// only where it isn't the entry's own box (the same box clears it): a pack whose images all
+    /// keep the original's box is written as before. put/putStored keep the image's or entry's.
+    void setSourceBox(std::uint32_t index, const PackBox& box);
+    /// An in-between, in any order (finish() sorts them). Its slots must be this pack's (`slot`
+    /// may be kNoImage), its images two different ones, its `at` within the gap, and no other of
+    /// the same pair at the same time: throws FormatError. A pack with none is written as before.
+    void addInBetween(const PackInBetween& between);
 
     /// Writes the names and the index and closes the file. Throws std::system_error.
     void finish();
@@ -260,12 +349,17 @@ private:
     std::ofstream file_;
     std::filesystem::path path_;
     std::vector<PackEntry> entries_;
+    std::set<PackInBetween, InBetweenOrder> inBetweens_;
     std::string names_;
     std::uint64_t offset_ = 0;
     std::uint32_t sourceImages_ = 0;
     std::uint32_t sourceIdxCrc_ = 0;
     bool finished_ = false;
 };
+
+/// What tells a pack from any other: the CRC-32 of its index, which has each image's own CRC, size and place
+/// in the file. Never 0. Reads no more than the index. Throws FormatError / std::system_error.
+std::uint32_t imagePackId(const std::filesystem::path& pack);
 
 /// CRC-32 (the standard reflected one) of `data`.
 std::uint32_t packCrc(std::span<const std::uint8_t> data);

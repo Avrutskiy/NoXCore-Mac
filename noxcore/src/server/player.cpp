@@ -371,7 +371,7 @@ void makePlayer(ServerObject& unit, std::uint8_t classId, const things::GameData
 {
     unit.player = PlayerControl{};
     PlayerControl& p = *unit.player;
-    p.classId = classId;
+    p.setClass(classId);
     p.level = level;
     unit.updates = true; // (PlayerUpdate)
     unit.collides = true;
@@ -856,7 +856,9 @@ void camperWatch(Fight& fight, std::uint32_t& checkedAt)
 
 namespace {
 
-/// Carrying more than it can.
+/// Carrying more than it can: the weights summed, a 255 for each thing with no WEIGHT (a CTF flag).
+/// (The game keeps this as a flag, set at each put into or take out of the inventory and at the
+/// stats' reading; summed here when asked, it's the same.)
 bool overloaded(const World& world, const ServerObject& unit)
 {
     int carried = 0;
@@ -2036,7 +2038,7 @@ void removeJournalEntries(World& world, ServerObject& unit, std::uint16_t types)
             ++it;
             continue;
         }
-        if (unit.player->index == 0x1F) {
+        if (isHostsOwn(world, unit)) {
             std::vector<std::uint8_t> m(0x44, 0);
             m[0] = 0xD5;
             m[1] = 2;

@@ -13,7 +13,8 @@
 // - a call of the script's own function pushes its arguments last first (the VM pops the last
 //   pushed into the first parameter's word); a builtin's go in source order;
 // - each string literal is a new string constant, numbered in the order the code has them (the
-//   source's, but for a script call's arguments, which go last first);
+//   source's, but for a script call's arguments, which go last first); with //@shared_strings
+//   a literal whose text is already a constant reuses it (nsc's unique table);
 // - a function's index is its first declaration's place (a prototype or its definition).
 //
 // Object variables (`int object.hp;` at the top level, `object.hp` in code: NoX Core's syntax)
@@ -395,7 +396,7 @@ using ExprP = std::unique_ptr<Expr>;
 struct Stmt {
     enum class K : std::uint8_t {
         Block, Decl, Expr, If, While, For, Switch, Case, Default, Break, Continue, Return, Goto,
-        Label, GotoIf, GotoIfNot, Empty,
+        Label, GotoIf, GotoIfNot, End, Empty,
     };
     K k = K::Empty;
     SourceLoc loc;
@@ -936,6 +937,14 @@ private:
                 expect(";");
                 return s;
             }
+            if (t.text == "__end") {
+                next();
+                auto s = make(Stmt::K::End, loc);
+                expect("(");
+                expect(")");
+                expect(";");
+                return s;
+            }
             if (t.text == "else") {
                 error(loc, NOX_TR("editor.script.compile.else_without_if", "'else' without an 'if'"));
                 next();
@@ -1183,10 +1192,11 @@ struct LocalVar {
 
 class Generator {
 public:
-    Generator(std::vector<Diagnostic>& diags, bool ignoreObjectType, bool rawObjectVars)
+    Generator(std::vector<Diagnostic>& diags, bool ignoreObjectType, bool rawObjectVars, bool sharedStrings)
         : diags_(diags)
         , ignoreObject_(ignoreObjectType)
         , rawObject_(rawObjectVars)
+        , sharedStrings_(sharedStrings)
     {
     }
 
@@ -1599,6 +1609,26 @@ private:
                                                {{"name", e.text}, {"n", 1}, {"type", typeName(from)}, {"other", typeName(t)}}));
             return Type::Void;
         }
+        return toFloat ? Type::Float : Type::Int;
+    }
+
+    /// `__loadf(v)` / `__loadi(v)` (compiler.hpp): the variable read with the other load.
+    Type loadAs(Expr& e)
+    {
+        const bool toFloat = e.text == kLoadAsFloat;
+        if (e.args.size() != 1) {
+            error(e.loc, l10n::format(NOX_TRP("editor.script.compile.arg_count", "{name} takes {n} argument, not {got}", "{name} takes {n} arguments, not {got}", 1),
+                                      {{"name", e.text}, {"n", 1}, {"got", e.args.size()}}));
+            return Type::Void;
+        }
+        const Expr& a = *e.args[0];
+        const VarRef v = a.k == Expr::K::Name ? lookup(a.text) : VarRef{};
+        if (!v.found || v.size > 1) {
+            error(a.loc, l10n::format(NOX_TR("editor.script.compile.load_as_variable", "{name} takes a variable that isn't an array"), {{"name", e.text}}));
+            return Type::Void;
+        }
+        markRead(v);
+        emit(w(toFloat ? Op::LoadVarFloat : Op::LoadVarInt), v.global ? 1 : 0, v.symbol);
         return toFloat ? Type::Float : Type::Int;
     }
 
@@ -2210,6 +2240,14 @@ private:
             emit(w(Op::Return0));
             break;
         }
+        case Stmt::K::End:
+            // The function's end instruction, here: what some other compilers wrote for a void
+            // function's `return;` (the game runs it as Return0).
+            if (fn_->info->returns != Type::Void) {
+                error(s.loc, l10n::format(NOX_TR("editor.script.compile.must_return", "the function {name} must return a {type}"), {{"name", fn_->name}, {"type", typeName(fn_->info->returns)}}));
+            }
+            emit(w(Op::Return));
+            break;
         case Stmt::K::Goto:
             emit(w(Op::Jump), 0);
             fn_->gotos.emplace_back(here() - 1, s.name, s.loc);
@@ -2367,8 +2405,19 @@ private:
 
     std::uint32_t addString(const Expr& e)
     {
+        // (//@shared_strings: one constant per text, as nsc's unique table; the embedded source
+        // in string 0 is never matched, a literal can't be that long and marked.)
+        if (sharedStrings_) {
+            if (const auto it = stringIds_.find(e.text); it != stringIds_.end()) {
+                debug_->strings.push_back({it->second, e.loc});
+                return it->second;
+            }
+        }
         const auto id = static_cast<std::uint32_t>(strings_.size());
         strings_.push_back(e.text);
+        if (sharedStrings_) {
+            stringIds_.emplace(e.text, id);
+        }
         debug_->strings.push_back({id, e.loc});
         return id;
     }
@@ -2753,6 +2802,9 @@ private:
         if (!e.quoted && isBitCastName(e.text)) {
             return bitCast(e);
         }
+        if (!e.quoted && isLoadAsName(e.text)) {
+            return loadAs(e);
+        }
         std::vector<Type> want;
         Type returns = Type::Void;
         std::uint32_t callOp = 0;
@@ -2853,6 +2905,8 @@ private:
     bool ignoreObject_ = false;
     DebugInfo* debug_ = nullptr;
     std::vector<std::string> strings_;
+    bool sharedStrings_ = false;                       ///< //@shared_strings
+    std::map<std::string, std::uint32_t> stringIds_;   ///< (shared: each text's constant)
     std::map<std::string, GlobalVar> globals_;
     std::vector<std::uint32_t> globalSizes_;
     std::set<std::uint32_t> initialised_;
@@ -2907,11 +2961,14 @@ CompileResult compile(std::string_view source, const CompileOptions& options)
     auto tokens = Lexer(source, result.diagnostics).run(flags);
     bool ignoreObject = false;
     bool rawObjectVars = false;
+    bool sharedStrings = false;
     for (const Flag& f : flags) {
         if (f.name == "ignore_object_type") {
             ignoreObject = true;
         } else if (f.name == "raw_object_vars") {
             rawObjectVars = true;
+        } else if (f.name == "shared_strings") {
+            sharedStrings = true;
         } else if ("//@" + f.name + "\n" == kEmbeddedSourceMark) {
             // (An embedded source's mark, kept by a reader that took all of string 0 after the prefix.)
         } else {
@@ -2922,7 +2979,7 @@ CompileResult compile(std::string_view source, const CompileOptions& options)
     const bool parsed = std::none_of(result.diagnostics.begin(), result.diagnostics.end(),
                                      [](const Diagnostic& d) { return d.severity == Diagnostic::Severity::Error; });
     if (parsed) {
-        Generator gen(result.diagnostics, ignoreObject, rawObjectVars);
+        Generator gen(result.diagnostics, ignoreObject, rawObjectVars, sharedStrings);
         result.file = gen.run(items, source, options, result.debug);
         result.objectVariablesRefused = gen.objectVariablesRefused();
     }

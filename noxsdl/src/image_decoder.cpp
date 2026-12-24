@@ -2,6 +2,8 @@
 // image's textures (its levels, tinted or in one colour).
 #include "image_decoder.hpp"
 
+#include "bc7_cut.hpp"
+
 #include "noxcore/io/file.hpp"
 
 #include <algorithm>
@@ -72,6 +74,30 @@ std::vector<std::uint8_t> halveLabels(const std::vector<std::uint8_t>& labels, i
     return out;
 }
 
+/// Which pixels of the next level have some of what's cut out in them.
+std::vector<std::uint8_t> halveCut(const std::vector<std::uint8_t>& cut, int w, int h)
+{
+    const int ow = (w + 1) / 2;
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(ow) * static_cast<std::size_t>((h + 1) / 2), 0);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            out[static_cast<std::size_t>(y / 2) * static_cast<std::size_t>(ow) + static_cast<std::size_t>(x / 2)] |=
+                cut[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)];
+        }
+    }
+    return out;
+}
+
+/// The painted shadow taken out of a picture's pixels, by the job's mask; which they were.
+std::vector<std::uint8_t> eraseShadowOf(const DecodeJob& job, const nox::video::PackImage& p, std::vector<std::uint8_t>& rgba,
+                                        std::span<const std::uint8_t> material)
+{
+    // (Unless it's the picture's own, the mask is of video.bag's image, whose box an HD one's own crop isn't.)
+    const PictureCrop crop = p.original && !job.withoutIsOwn ? PictureCrop{p.offsetX - p.original->offsetX, p.offsetY - p.original->offsetY, p.width, p.height}
+                                                             : PictureCrop{};
+    return erasePaintedShadow(rgba, material, p.pixelWidth, p.pixelHeight, *job.without, crop);
+}
+
 TextureLevel rgbaLevel(std::vector<std::uint8_t> bytes, int w, int h)
 {
     return TextureLevel{SDL_PIXELFORMAT_RGBA32, w, h, w * 4, std::move(bytes)};
@@ -138,6 +164,7 @@ DecodeResult buildDecodeResult(const DecodeJob& job, std::optional<nox::video::P
     r.height = static_cast<float>(p.height);
     r.offsetX = static_cast<float>(p.offsetX);
     r.offsetY = static_cast<float>(p.offsetY);
+    r.original = p.original;
     r.name = p.name;
     if (job.kind == DecodeKind::Tile) {
         p.bc7.clear(); // (a BC7 tile's level 0 decoded is what the floor composites from)
@@ -161,12 +188,28 @@ DecodeResult buildDecodeResult(const DecodeJob& job, std::optional<nox::video::P
         }
         const auto levels = nox::video::bc7Levels(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h),
                                                   static_cast<std::uint32_t>(p.bc7.size()));
+        // (Without its painted shadow: the pixels without it, and which they were, a level at a time.)
+        std::vector<std::uint8_t> left;
+        std::vector<std::uint8_t> cut;
+        if (job.without && !levels.empty()) {
+            left = nox::video::decodeBc7(p.bc7.front(), levels.front());
+            cut = eraseShadowOf(job, p, left, material ? std::span<const std::uint8_t>(labels) : std::span<const std::uint8_t>());
+        }
         for (std::size_t i = 0; i < levels.size(); ++i) {
             const auto& l = levels[i];
             // (The RGBA path's rule: up to kMaxMips more levels while the next is at least kMinMipSide.)
             if (i > 0 && (static_cast<int>(i) > kMaxMips || static_cast<int>(levels[i - 1].width) / 2 < kMinMipSide ||
                           static_cast<int>(levels[i - 1].height) / 2 < kMinMipSide)) {
                 break;
+            }
+            if (!cut.empty()) {
+                if (i > 0) {
+                    int nw = 0;
+                    int nh = 0;
+                    left = halve(left, static_cast<int>(levels[i - 1].width), static_cast<int>(levels[i - 1].height), nw, nh);
+                    cut = halveCut(cut, static_cast<int>(levels[i - 1].width), static_cast<int>(levels[i - 1].height));
+                }
+                cutBc7(p.bc7[i], static_cast<int>(l.width), static_cast<int>(l.height), cut, left);
             }
             TextureLevel t;
             t.width = static_cast<int>(l.width);
@@ -191,6 +234,9 @@ DecodeResult buildDecodeResult(const DecodeJob& job, std::optional<nox::video::P
     std::vector<std::uint8_t> rgba = std::move(p.rgba);
     std::vector<std::uint8_t> labels = std::move(p.material);
     const bool hasMaterial = labels.size() == static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    if (job.without) {
+        eraseShadowOf(job, p, rgba, hasMaterial ? std::span<const std::uint8_t>(labels) : std::span<const std::uint8_t>());
+    }
     if (job.kind == DecodeKind::Mono) {
         // Brightness as 0.30 R + 0.59 G + 0.11 B in 8-bit fixed point (0x4C, 0x96, 0x1C of 256),
         // times the colour.
@@ -518,21 +564,23 @@ void ImageDecoder::run()
             } else {
                 std::optional<nox::video::PackImage> image;
                 try {
-                    if (job.index >= 0 && haveReader() && static_cast<std::uint32_t>(job.index) < reader->size()) {
-                        image = reader->read(static_cast<std::size_t>(job.index), false, job.blocks);
+                    const std::int32_t slot = originalImage(job.index);
+                    if (slot >= 0 && haveReader() && static_cast<std::uint32_t>(slot) < reader->size()) {
+                        image = reader->read(static_cast<std::size_t>(slot), false, job.blocks);
                     }
                 } catch (const std::exception& ex) {
-                    SDL_Log("image pack slot %d: %s", job.index, ex.what());
+                    SDL_Log("image pack slot %d: %s", originalImage(job.index), ex.what());
                 }
                 r = buildDecodeResult(job, std::move(image));
                 r.job.build = nullptr;
+                r.job.without = nullptr;
             }
         } catch (...) {
             // Anything else (out of memory on a big image's levels, a builder's own throw): a
             // failed result all the same, so its key leaves busy_ (else it's never asked for again
             // and a floor waiting for it waits each frame) and the drawing draws the SD one. Out
             // of the thread it would end the program.
-            SDL_Log("image decoder: slot %d (%s) failed", job.index, job.cacheKey.c_str());
+            SDL_Log("image decoder: slot %d (%s) failed", originalImage(job.index), job.cacheKey.c_str());
             r = DecodeResult{};
             r.job.kind = job.kind;
             r.job.index = job.index;

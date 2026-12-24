@@ -58,6 +58,8 @@ void drawLightCone(ImDrawList* dl, const std::function<ImVec2(float, float)>& to
 
 class PropertyPanel {
 public:
+    /// What it keeps of the types let go (other tables take their place).
+    void forgetGameData();
     explicit PropertyPanel(MapEditor& editor);
     ~PropertyPanel();
     PropertyPanel(const PropertyPanel&) = delete;
@@ -92,6 +94,7 @@ private:
     using Apply = std::function<void(const nox::mapedit::FieldDesc&, const nox::mapedit::FieldValue&, std::uint64_t mask)>;
 
     void header(const std::vector<nox::mapedit::ObjId>& ids);
+    bool oldRecord(nox::mapedit::ObjId id) const;
     void fieldList(const std::vector<nox::mapedit::SharedField>& fields, const Apply& apply, const std::string& itemType,
                    std::optional<nox::mapedit::WorldPoint> origin, bool multi, const std::string& scope);
     void fieldWidget(const nox::mapedit::SharedField& f, const Apply& apply, const std::string& itemType,
@@ -112,6 +115,7 @@ private:
     void pointField(const nox::mapedit::SharedField& sf, const Apply& apply, std::optional<nox::mapedit::WorldPoint> origin);
     void angleField(const nox::mapedit::SharedField& sf, const Apply& apply);
     void directionField(const nox::mapedit::SharedField& sf, const Apply& apply);
+    void doorDirectionField(const nox::mapedit::SharedField& sf, const Apply& apply);
     Apply selectionApply(const std::vector<nox::mapedit::ObjId>& ids);
     void inventory(nox::mapedit::ObjId owner);
     void lists(nox::mapedit::ObjId id);
@@ -132,7 +136,14 @@ private:
     bool edit(nox::mapedit::ObjId id, const std::string& label, const std::function<void(nox::mapedit::DocObject&)>& change);
     /// A combo of names (with a filter box: the names, and object types' game names); true when
     /// `value` changed. `thumbs`: object types, each row with its mini icon (the inventory rows').
-    bool nameCombo(const char* id, std::string& value, const std::vector<std::string>& names, bool allowNone = true, bool thumbs = false);
+    /// `greyed` (one per name, not with `thumbs`): rows drawn greyed, still pickable.
+    bool nameCombo(const char* id, std::string& value, const std::vector<std::string>& names, bool allowNone = true, bool thumbs = false,
+                   const std::vector<bool>* greyed = nullptr);
+    /// An item slot's modifier picker: those that take hold there, or with "show all" every
+    /// modifier, the others greyed (modifierChoices).
+    bool modifierCombo(const char* id, std::string& value, const std::string& itemType, int slot);
+    /// The "show all modifiers" checkbox (the item's slots and a shop's items).
+    void showAllModifiersBox();
     /// A list's small number box (`width` unscaled), committed when let go: the value typed then.
     std::optional<int> intOnRelease(const char* id, int value, float width);
     /// A full-width "drop ... here" button taking the content browser's thumbnails: the type
@@ -165,6 +176,7 @@ private:
     std::string comboFilter_; ///< ...with this in its filter
     std::string focusField_;  ///< (tests: props-focus:) the field whose text box takes the keyboard next frame
     bool showRuntimeFlags_ = false;
+    bool showAllModifiers_ = false; ///< modifier pickers list every modifier (this session only)
     std::string scrollTo_;                           ///< a section to scroll to (a test's step)
     bool twoWay_ = true;                             ///< link pickers set the partner's link back
     std::map<unsigned int, std::string> textEdits_;  ///< text fields being typed in (by ImGui id)
@@ -175,6 +187,18 @@ private:
     mutable std::unordered_map<std::string, std::string> displayLower_;
     nox::mapedit::LinkIndex links_;                  ///< (links(): built for linksRevision_)
     std::uint64_t linksRevision_ = ~0ull;
+    std::unordered_map<std::uint32_t, nox::mapedit::ObjId> worldByExtent_; ///< (the overlay's: the first world object with each extent)
+    std::uint64_t worldByExtentRevision_ = ~0ull;
+    /// Several objects' shared fields, as of the document's revision (one object's are read at every frame).
+    struct SharedKept {
+        std::vector<nox::mapedit::ObjId> ids;
+        std::uint64_t revision = 0;
+        std::vector<nox::mapedit::SharedField> fields;
+        std::map<std::string, int> types; ///< how many of each type
+        bool old = false;                 ///< one of them is an older version's record
+    };
+    std::optional<SharedKept> shared_;
+    const SharedKept& sharedOf(const std::vector<nox::mapedit::ObjId>& ids);
 
     // The gizmos.
     enum class Gizmo { None, MoveA, MoveB, MoveFree, Rotate };

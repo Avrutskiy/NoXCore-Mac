@@ -314,11 +314,25 @@ struct PlayerControl {
     bool laysGlyphs() const { return classId == 1 || (multiclass && classId != 2); }
     /// Whether its creatures go with it as it leaves (a conjurer's, or a multiclass player's).
     bool keepsCreatures() const { return classId == 2 || multiclass; }
+    /// (noxcpp) Each class it has been since it was made, a bit each (1 << class): what it may have
+    /// left about (removeSpawned) goes by these, not only by the class it has now.
+    std::uint8_t classesHad = 0;
+    /// Its class, noted in classesHad.
+    void setClass(std::uint8_t c)
+    {
+        classId = c;
+        classesHad = static_cast<std::uint8_t>(classesHad | (c < 8 ? 1u << c : 0u));
+    }
     std::uint32_t attackReady = 0; ///< no new attack before this frame (0: any time)
     std::uint8_t punch = 0;       ///< the punch it's throwing: 0x17 / 0x18 jabs, 0x19 the hook
     bool staffStrike = false;     ///< its staff or spent wand is striking, not blasting
     std::uint8_t animFrame = 0;   ///< its animation's frame, for the update
     std::uint8_t index = 0;       ///< its player index, 0-31
+    /// The host's own player: GAME.EXE's player 0x1F, the one GetHost and the host's other reads
+    /// (Plr_GetByIndex(0x1F)) find. A solo game's is slot 0x1F already; in a network game the
+    /// host's own client (GameHost::setHostPeer: noxsdl's, over the loopback) has a peer's slot,
+    /// so it's marked here (solo.hpp hostPlayer, isHostsOwn).
+    bool hostOwn = false;
     /// The map polygon it's in (1-based, 0 none, kPolygonUnknown at first) and
     /// that polygon's group (1 outside any).
     std::uint32_t polygon = 0xDEADFACEu;
@@ -855,6 +869,7 @@ struct ServerObject {
     /// Its extra drawing state (xStatus: a pit's 2 shut, 4 opening, 8 open...), and the players
     /// owed it (MSG_REPORT_X_STATUS).
     std::uint32_t xStatus = 0;
+    static constexpr std::uint32_t kXStatusFades = 0x80; ///< (xStatus) decayed: its clients fade it out as it goes
     std::uint32_t xStatusOwed = 0;
     /// The players (a bit each, by slot) owed its height (MSG_REPORT_Z_PLUS / _MINUS),
     /// set by raise().
@@ -1311,6 +1326,12 @@ struct WallCell {
     /// head): the order it was made in, so the list runs from the highest down.
     std::uint32_t serial = 0;
 };
+
+/// The order of an owner's list (firstOwned / nextOwned): the newest at its head.
+inline bool newestOwnedFirst(const ServerObject* a, const ServerObject* b)
+{
+    return a->ownedOrder != b->ownedOrder ? a->ownedOrder > b->ownedOrder : a->extent > b->extent;
+}
 
 /// A wall the Wall spell raised (the magic wall records): the spell's, where, whether
 /// it changed a wall that was there (and what that was), and the players it's been sent to.
@@ -1876,6 +1897,7 @@ public:
     /// The host's gameplay switches (CheckGameplayFlags): bit 1 lets a player's
     /// own side hurt each other.
     std::uint32_t gameplayFlags = 0;
+    bool consoleTeams = false; ///< (noxcpp) the host's console made or removed a team: not the game's own two
     /// A quest's damage to players (1, set by up to PlayerDamageCap).
     float questDamage = 1.0f;
     /// noxcpp: a NoX Core mode's multiplier on the damage players take outside a quest (as the
@@ -2462,6 +2484,8 @@ public:
     /// then moving them newest first to the list's head), for the passes that walk the list then
     /// (rewards.hpp's).
     std::vector<std::uint32_t> loadOrder;
+    /// Those of them still there and not carried, in that order.
+    std::vector<ServerObject*> stillListed();
 
     using ObjectMap = IndexedMap<std::uint32_t, ServerObject, ExtentTable>;
     ObjectMap& objects() noexcept { return objects_; }
@@ -2867,9 +2891,13 @@ public:
         ObjectKey to = 0;
     };
     std::vector<Broadcast>& broadcasts() noexcept { return broadcasts_; }
-    /// Objects that left the world this frame (picked up, deleted): the clients that know them
-    /// are told (SrvNet_ReportDestroyObject).
-    std::vector<std::uint32_t>& removed() noexcept { return removed_; }
+    /// An object that left the world (picked up this frame, or deleted the frame before: told as
+    /// it's freed, sweepDeleted): the clients that know it are told (SrvNet_ReportDestroyObject).
+    struct Removed {
+        std::uint32_t extent = 0;
+        bool fades = false; ///< its time ran out (kXStatusFades): told into shadows, so it fades
+    };
+    std::vector<Removed>& removed() noexcept { return removed_; }
     /// Players moved at a stroke this frame (Obj_SetPosition's): their clients
     /// forget what they knew (MSG_FORGET_DRAWABLES), and the network side sends all afresh.
     std::vector<std::uint32_t>& forgetting() noexcept { return forgetting_; }
@@ -3013,7 +3041,7 @@ private:
     std::vector<MagicWall> magicWalls_;
     std::vector<WallNotice> wallNotices_;
     std::vector<Broadcast> broadcasts_;
-    std::vector<std::uint32_t> removed_;
+    std::vector<Removed> removed_;
     std::vector<std::uint32_t> forgetting_;
     std::list<DurationSpell> durationSpells_;
     std::vector<std::uint32_t> pendingCasts_;
