@@ -49,6 +49,9 @@ std::vector<SavedLogin> readSlots(bool passwords)
 }
 }
 
+// The client supplies a file path on startup. macOS keeps logins in Keychain.
+void setLoginFile(std::filesystem::path) {}
+
 std::vector<SavedLogin> savedLogins()
 {
     @autoreleasepool { return readSlots(true); }

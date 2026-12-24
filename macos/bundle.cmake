@@ -11,7 +11,7 @@ if(MODS_LIBRARY)
     execute_process(COMMAND "${CMAKE_COMMAND}" -E copy_directory
         "${MODS_LIBRARY}/mods" "${BUNDLE}/Contents/Resources/mods" COMMAND_ERROR_IS_FATAL ANY)
 endif()
-file(COPY "${SOURCE}/noxsdl/res/lang" DESTINATION "${BUNDLE}/Contents/Resources")
+file(COPY "${SOURCE}/noxsdl/res/lang" "${SOURCE}/noxsdl/res/whatsnew.txt" DESTINATION "${BUNDLE}/Contents/Resources")
 # SDL_GetBasePath resolves to Resources in an app bundle. Upstream loads its
 # original-style TrueType faces from the fonts directory below that path.
 file(COPY "${SOURCE}/noxsdl/res/fonts" DESTINATION "${BUNDLE}/Contents/Resources")

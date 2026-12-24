@@ -18,12 +18,20 @@ int main()
     bool ok = device && embeddedShaderFormat(device) == SDL_GPU_SHADERFORMAT_MSL;
     if (ok) {
         auto shaders = GpuShaders::create(renderer);
-        ok = shaders != nullptr;
+        ok = shaders && shaders->lightShadow() && shaders->haze();
         // Include the optional/3D shaders, not only the mandatory 2D effects.
         struct Case { ShaderId id; unsigned samplers, uniforms; SDL_GPUShaderStage stage; };
         const Case cases[] = {
             {ShaderId::pending, 1, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
             {ShaderId::weather, 1, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
+            {ShaderId::contact, 1, 0, SDL_GPU_SHADERSTAGE_FRAGMENT},
+            {ShaderId::relief, 6, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
+            {ShaderId::relief_who, 1, 0, SDL_GPU_SHADERSTAGE_FRAGMENT},
+            {ShaderId::relief_edge, 4, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
+            {ShaderId::light_way, 2, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
+            {ShaderId::bounce, 1, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
+            {ShaderId::mist, 1, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
+            {ShaderId::sun, 2, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
             {ShaderId::material_split, 2, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
             {ShaderId::view3d_scene, 2, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
             {ShaderId::view3d_material, 3, 1, SDL_GPU_SHADERSTAGE_FRAGMENT},
