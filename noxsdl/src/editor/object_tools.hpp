@@ -24,6 +24,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct ImDrawList;
@@ -57,6 +58,9 @@ public:
     std::vector<MapView::SceneSprite> ghosts();
     /// The object layers and the tool's overlay, over the map panel (world -> screen by S).
     void drawOverlay(ImDrawList* dl, const ImVec2& origin);
+    /// How far drawOverlay's icon or light rings reach from the object's point, in pixels (0: it has
+    /// neither), for the labels to stay clear of them.
+    float markRadius(const nox::mapedit::DocObject& o);
     /// A read-only summary of the object's type fields (Properties).
     void summary(nox::mapedit::ObjId id);
     /// --editor-run's object steps; false if `step` isn't one.
@@ -75,6 +79,9 @@ public:
     bool drawThumbnailAt(ImDrawList* dl, const std::string& type, const ImVec2& at, float size);
     bool showBrowser = true;
     bool showList = true;
+
+    /// What stands for a type the map view has no picture of (the Invisible things layer).
+    enum class Icon : std::uint8_t { None, Exit, Sound, Obelisk, Light, Other };
 
 private:
     /// One row of the Object List.
@@ -131,6 +138,13 @@ private:
     std::string displayName(const nox::mapedit::ContentEntry& e) const;
     /// How the game will draw `o` (its colours, an NPC's worn things among `items`, its inventory).
     RecordLook lookOf(const nox::mapedit::DocObject& o, const std::vector<const nox::mapedit::DocObject*>& items) const;
+    /// The images it's drawn with, back to front, where and as it faces, at `time` (game frames).
+    std::vector<LookLayer> layersOf(const nox::mapedit::DocObject& o, const TypeArt& art, const std::vector<const nox::mapedit::DocObject*>& items,
+                                    double time) const;
+    /// A prefab's picture, all it holds as it lies there. False while it waits its turn: a frame makes a few.
+    bool prefabPicture(std::size_t prefab, SDL_Texture*& texture);
+    bool picturesStale_ = false;      ///< the prefabs changed: let go at the next draw (this frame's may show them yet)
+    std::uint64_t picturesUntil_ = 0; ///< this frame's time for them is up then (SDL_GetTicksNS)
 
     MapEditor& ed_;
     std::filesystem::path readDir_;  ///< where favourites, prefabs, categories and thumbnails are read from
@@ -139,6 +153,8 @@ private:
     std::unique_ptr<nox::mapedit::ObjectFactory> factory_;
     std::unique_ptr<editor::ThingThumbnails> thumbs_;
     nox::mapedit::ContentCatalog catalog_;
+    Icon iconOf(const std::string& type);
+    std::unordered_map<std::string, Icon> icons_; ///< by type, as each is first seen
     std::vector<nox::mapedit::UserCategory> userCats_;
     std::vector<nox::mapedit::Prefab> prefabs_;
 

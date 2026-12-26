@@ -81,6 +81,10 @@ struct PlayerLook {
     /// weaponEquip in place of what's held): its layer, when no worn one's record colours it,
     /// drawn in its item's own colours (its definition's, no modifiers). 0: none.
     std::uint32_t lentWeapon = 0;
+    bool talking = false; ///< a chat bubble is up over them: standing, they're drawn in TALK
+    /// (noxcpp) The layers are the HD animations' (App::hdPlayerArt), whose bow has the body in front of it
+    /// cut out: facing left it's drawn over the clothes, which would hide the half across them.
+    bool hdArt = false;
 };
 
 /// The layers to draw, back to front, for a player in `pose`.
@@ -162,6 +166,10 @@ struct RecordLook {
 /// record order). `things` gives the items' classes, `modifiers` the modifier ids by name.
 RecordLook recordLook(const TypeArt& art, const nox::map::xfer::Data& data, std::span<const RecordItem> inventory,
                       const nox::things::ThingDb& things, const nox::things::ModifierDb& modifiers);
+
+/// The way a creature's or NPC's record faces, as the AnimDir (the 3 x 3 grid index) its draw picks
+/// a facing by; none for anything else.
+std::optional<std::uint8_t> recordFacing(const nox::map::xfer::Data& data);
 
 /// One image of a look, with the colours it's drawn in (none: as it is).
 struct LookLayer {

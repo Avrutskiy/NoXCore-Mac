@@ -31,6 +31,7 @@
 #include "sprite_cache.hpp"
 #include "thing_art.hpp"
 #include "paused_draw.hpp"
+#include "plasma_beam.hpp"
 #include "white_flash.hpp"
 
 #include "noxcore/client/fade.hpp"
@@ -46,6 +47,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <random>
 #include <string>
@@ -123,6 +125,13 @@ public:
         view_ = {camera.left(), camera.top(), camera.right() - camera.left(), camera.bottom() - camera.top()};
     }
 
+    /// Our own player and the pointer, in world units: a plasma of ours leaves us the way it is.
+    void setAim(std::uint16_t us, SDL_FPoint pointer)
+    {
+        us_ = us;
+        pointer_ = pointer;
+    }
+
     /// The animated effects, as sprites to sort into the scene.
     void sceneSprites(SpriteCache& sprites, std::vector<MapView::SceneSprite>& out);
     /// The enchantment effects the game draws round a drawable, behind it or in front of
@@ -130,6 +139,9 @@ public:
     /// before, with the same sort key, so they sort with it.
     void enchantSprites(const Anchor& a, std::uint16_t netCode, bool front, SpriteCache& sprites,
                         std::vector<MapView::SceneSprite>& out);
+    /// The blinking star over a drawable with kShinyStatus (client/state_draw.hpp), when it shows:
+    /// a scene item with its sprite's sort key.
+    void shinySpot(const Anchor& a, std::uint16_t netCode, SpriteCache& sprites, std::vector<MapView::SceneSprite>& out);
     /// The effects drawn over the scene: sparks (an additive glow, if `glow`, and a solid core),
     /// orbs, beams, tail links, the drawables' own effects, the particles; those the scene's sort
     /// (setSceneDraw) keeps. `sight`: the sentry rays' (their own pass).
@@ -168,6 +180,12 @@ public:
     /// (CliNet_OnPacket's MSG_FX_MANA_BOMB_CANCEL, updDrawManabombCharge, which read it each
     /// time). Looked up again only when the file or the flags change (call it each frame).
     void setGameData(const nox::things::GameData* data, std::uint32_t gameFlags);
+    /// The newest active beam from this caster with a visible target.
+    struct BeamTarget {
+        std::uint16_t netCode = 0;
+        SDL_FPoint at{};
+    };
+    std::optional<BeamTarget> beamTargetOf(std::uint16_t caster) const;
     std::size_t size() const
     {
         return sparks_.size() + animations_.size() + particles_.size() + rays_.size() + orbs_.size() +
@@ -301,6 +319,7 @@ private:
             Heal,           ///< HealUpdateDraw
             Charm,          ///< CharmUpdateDraw
             HarpoonRope,    ///< HarpoonRopeDraw
+            Plasma,         ///< PlasmaDraw (in solo games)
         };
         Kind kind = Kind::Lightning;
         RayEnd from;
@@ -310,6 +329,7 @@ private:
         std::uint32_t until = 0;                  ///< message rays: the first frame it's gone
         std::uint8_t width = 0;                   ///< energy bolt: (level - 1) * 2
         std::uint32_t seed = 0;                   ///< this game frame's random path
+        std::unique_ptr<PlasmaBeam> plasma;       ///< a Plasma's strands
         /// Its drawable stands where it was made, midway between its ends (each half chopped
         /// toward zero), and goes by the sight test there: the whole beam is drawn or none of it.
         std::optional<SDL_Point> mid;
@@ -512,6 +532,8 @@ private:
     void spawnOrb(std::string_view type, int x, int y, int targetX, int targetY, std::optional<int> speed = {});
     void lightningParticles(std::string_view spark, SDL_FPoint from, SDL_FPoint to, std::uint32_t frame);
     void stepRays(std::uint32_t frame);
+    void stepPlasma(Ray& r, SDL_FPoint a, SDL_FPoint b, std::uint32_t frame);
+    void drawPlasma(SDL_Renderer* renderer, const Camera& camera, const Ray& r, SDL_FPoint a, SDL_FPoint b, SDL_Texture* glow) const;
     /// Where `ray`'s drawable stands (Ray::mid), once both its ends are known. False: not yet.
     bool placeRay(Ray& ray) const;
     /// `drawnOnly`: only the orbs whose DRAW moves them (a paused game's drawn frame).
@@ -555,7 +577,7 @@ private:
     bool fadeObjects_ = true;
     nox::client::SortedFrames sortedFrames_; ///< the frames the scene's sort ran for (setSceneDraw)
     std::array<const TypeArt*, 4> tailArts_{};  ///< by TailLink::Kind (tailArt)
-    std::array<const TypeArt*, 8> rayArts_{};   ///< by Ray::Kind (rayArt)
+    std::array<const TypeArt*, 9> rayArts_{};   ///< by Ray::Kind (rayArt)
     const TypeArt* particleArt_ = nullptr;      ///< Particle: a sorted particle's drawable
     // Types the effects name, looked up once each (ThingArt::Named).
     mutable ThingArt::Named killerArt_;         ///< UndeadKiller (the 3D view's draw too)
@@ -565,7 +587,7 @@ private:
     std::array<ThingArt::Named, 9> reflectArts_; ///< the reflective shield's types, by AnimDir
     /// The bubbles' types (addBubble: BubbleKind), looked up once each.
     std::array<ThingArt::Named, 8> bubbleArts_;
-    /// A named image's animation the enchantments draw (ConfusedBirdies, SphericalShieldAnim):
+    /// A named image's animation the enchantments draw (ConfusedBirdies, SphericalShieldAnim, ShinySpot):
     /// the first image list entry of that name with frames, found once.
     struct NamedAnimation {
         const nox::things::Animation* animation = nullptr;
@@ -573,12 +595,20 @@ private:
     };
     NamedAnimation birdies_;
     NamedAnimation shieldAnim_;
+    NamedAnimation shinySpot_;
     const nox::things::Animation* namedAnimation(NamedAnimation& slot, std::string_view name);
     std::vector<Puff> puffs_;
     const LightMap* light_ = nullptr;
     std::uint32_t puffSeed_ = 1;
     std::vector<Spawner> spawners_;
     std::vector<Ray> rays_;
+    /// Track duration messages independently of drawing (Plasma has no ray outside a solo game).
+    struct Channel {
+        std::uint8_t kind = 0;
+        std::uint16_t from = 0;
+        std::uint16_t to = 0;
+    };
+    std::vector<Channel> channels_;
     std::vector<BeamLight> beamLights_;
     std::uint32_t beamLightsMade_ = 0;
     double beamLightsAt_ = 0; ///< time_ when they were last moved
@@ -600,6 +630,8 @@ private:
     std::vector<VortexOrb> vortexOrbs_;
     std::vector<RainOrb> rainOrbs_;
     SDL_FRect view_{}; ///< the world area on screen (setView)
+    std::uint16_t us_ = 0; ///< setAim's
+    SDL_FPoint pointer_{};
     std::unordered_map<std::uint16_t, std::pair<int, int>> enchantPrev_; ///< positions a step ago
     std::minstd_rand drawRng_{1}; ///< randomness the game rolls while drawing, reseeded per frame
     int jiggle_ = 0;

@@ -46,6 +46,8 @@
 #include <string_view>
 #include <optional>
 #include <set>
+#include <span>
+#include <filesystem>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -176,12 +178,13 @@ public:
     const Sprite* mono(std::int32_t imageIndex, SDL_Color colour);
 
     /// The image to draw in place of `imageIndex` with dynamic shadows on: the same picture without the
-    /// shadow painted into it, or the image itself when it has no mask (setShadowMasks). An HD one is
-    /// made by the workers, and is the image itself till it's in. `tinted`: it's drawn with material
-    /// colours (tinted()).
+    /// shadow painted into it, or the image itself when it has no mask (setShadowMasks). `tinted`: it's
+    /// drawn with material colours (tinted()).
     std::int32_t withoutShadow(std::int32_t imageIndex, bool tinted);
     /// Whether the image, the one that's drawn, has a shadow painted into it that withoutShadow can take out.
     bool hasPaintedShadow(std::int32_t imageIndex);
+    /// Another number, never 0, once its answers may have changed.
+    std::uint32_t masksSerial() const { return masksSerial_; }
     /// The game's own picture for `imageIndex`, never the pack's HD one (nor asked of it), without the
     /// shadow painted into it; for its outline alone: its colours aren't right (`tinted`: the scene draws it
     /// with tinted()). Nullptr: there's none.
@@ -394,35 +397,39 @@ public:
         return atlas_->uploaded();
     }
 
-    /// Images from this pack from now on (nullptr: video.bag's again). Drops every texture made
-    /// so far, so call it between frames. With the pack's `path`, its HD images are decoded on
-    /// worker threads (each opens the file again); without, on the drawing thread as they're asked.
-    /// `checkSources` (openPack's answer): the game's video.idx isn't the one the pack was made
+    /// Images from this pack, or packs laid over one another, from now on (nullptr: video.bag's
+    /// again). Drops every texture made so far, so call it between frames. With `workers`, its HD
+    /// images are decoded on worker threads (each opens the files again); without, on the drawing
+    /// thread as they're asked. `checkSources` (openPacks' answer): the game's video.idx isn't the one the pack was made
     /// from, so each slot's source key is held against the game's image there, once, and a slot
     /// whose image the game has another of (a translation's redrawn menu title...) is drawn from
     /// video.bag.
-    void setPack(std::unique_ptr<nox::video::ImagePackReader> pack, const std::filesystem::path& path = {},
-                 bool checkSources = false);
+    void setPack(std::unique_ptr<nox::video::ImagePackReader> pack, bool workers = false, bool checkSources = false);
+    /// Whether there's a pack at all; and whether that file is one of its.
     bool usingPack() const { return pack_ != nullptr; }
+    bool usingPack(const std::filesystem::path& file) const;
+    /// Its index, for others that read it too (the map editor's thumbnails); nullptr: none.
+    std::shared_ptr<const nox::video::ImagePackIndex> packIndex() const { return pack_ ? pack_->index() : nullptr; }
     /// (noxcpp, client level 18) A mod's own pictures for its game (its video.bag, numbered from
     /// things::kModImageBase: data_files.hpp), null: none again. Drawn from that bag alone (the HD
     /// pack never covers them); a change drops what was made of the last set's pictures (their
     /// sprites, tints and segments; the game's own are kept), so call it between frames.
     void setModImages(std::shared_ptr<nox::video::VideoBag> images);
     const std::shared_ptr<nox::video::VideoBag>& modImages() const { return modImages_; }
-    /// Checks a pack against the game's video.idx (the CRC it was built from) and opens it;
-    /// nullptr, with the reason logged, if it can't be used. Another video.idx's pack is used only
-    /// when its slots carry source keys (image_pack.hpp), and then `checkSources` is set.
-    static std::unique_ptr<nox::video::ImagePackReader> openPack(const std::filesystem::path& pack,
-                                                                  const std::filesystem::path& videoIdx,
-                                                                  bool* checkSources = nullptr);
+    /// Checks each pack against the game's video.idx (the CRC it was built from) and opens them, laid over
+    /// one another in this order (the last uppermost: layerPacks). One that can't be used is left out, with
+    /// the reason logged; nullptr: none can. Another video.idx's pack is used only when its slots carry
+    /// source keys (image_pack.hpp), and then `checkSources` is set.
+    static std::unique_ptr<nox::video::ImagePackReader> openPacks(std::span<const std::filesystem::path> packs,
+                                                                   const std::filesystem::path& videoIdx, bool& checkSources);
     /// The shadow masks to draw pictures without their painted shadows by, from now on (nullptr: none, and
     /// every picture keeps its own). `checkPictures`: the game's video.idx isn't the one they were made from,
     /// so a mask is used only on the very picture it's for. What was made by others stays: setPack drops it.
     void setShadowMasks(std::unique_ptr<nox::video::ShadowPack> masks, bool checkPictures);
-    /// The same for the HD pack's own pictures (video_hd_shadows.nxs), which these come first for; what they don't
-    /// have goes by the original's. `checkPictures`: the pack isn't the one they were made from.
-    void setHdShadowMasks(std::unique_ptr<nox::video::ShadowPack> masks, bool checkPictures);
+    /// The same for an HD pack's own pictures (video_hd_shadows.nxs, `pack` video_hd.nxp), which these come first
+    /// for; what they don't have goes by the original's. `checkPictures`: the pack isn't the one they were made
+    /// from. Kept for the pack also while it isn't one of those in use.
+    void setHdShadowMasks(const std::filesystem::path& pack, std::unique_ptr<nox::video::ShadowPack> masks, bool checkPictures);
     /// The slots kept from video.bag because the game's image differs from the one the pack's was
     /// made from (setPack's check).
     std::size_t sourcesDiffering() const { return sourcesDiffering_; }
@@ -482,12 +489,27 @@ private:
     bool decodesLater(std::int32_t index) const;
     /// The mask of the shadow painted into the image (null: none, or it's of another picture than this one).
     const nox::video::ShadowPack::Entry* shadowMask(std::int32_t index);
-    /// The HD pack's picture's own mask, or nullptr.
+    /// An HD pack's own pictures' masks (setHdShadowMasks).
+    struct HdMasks {
+        std::unique_ptr<nox::video::ShadowPack> masks;
+        bool checkPictures = false;
+    };
+    /// Those of the pack the entry is of, or nullptr.
+    const HdMasks* masksOf(const nox::video::PackEntry& entry) const
+    {
+        return entry.file < fileMasks_.size() ? fileMasks_[entry.file] : nullptr;
+    }
+    /// The HD picture's own mask in its pack's, or nullptr.
     const nox::video::ShadowPack::Entry* hdShadowMask(std::int32_t index) const;
+    /// fileMasks_ made again: after a change of the packs or their masks.
+    void matchMasks();
     /// The job as it goes to be made: with the painted shadow it takes out, if any.
     DecodeJob complete(DecodeJob job);
     /// The job asked for again, at most every kReaskMs per entry (keeps it from going stale).
     void ask(Entry& entry, const DecodeJob& job);
+    /// The HD image without its painted shadow asked of the workers, for an in-between (the key frame is drawn
+    /// till it's in): whether it's in, or there are no workers and it's made as it's asked for.
+    bool askWithoutShadow(std::int32_t imageIndex, bool material);
     /// An HD sprite's texture and mips from a decode (`entry.bytes` counted), or its place on the
     /// BC7 pages of `pool` for BC7 levels; no sprite if it can't be made.
     Entry makeHdEntry(const DecodeResult& result, GpuAtlas::Pool pool = GpuAtlas::Pool::Demand);
@@ -531,11 +553,12 @@ private:
     using TintKey = std::pair<std::int32_t, MaterialColours>;
     std::map<TintKey, std::map<std::string, Entry>::iterator> tintIndex_; ///< the CPU's tints in composites_
     std::unique_ptr<nox::video::ShadowPack> shadowMasks_;   ///< setShadowMasks
+    std::uint32_t masksSerial_ = 1;
     bool checkPictures_ = false;                            ///< and its check: of each image once,
-    std::unique_ptr<nox::video::ShadowPack> hdShadowMasks_; ///< the HD pack's own pictures' (setHdShadowMasks)
-    bool checkHdPictures_ = false;
+    std::map<std::filesystem::path, HdMasks> hdShadowMasks_; ///< by pack (setHdShadowMasks)
+    std::vector<const HdMasks*> fileMasks_;                 ///< by pack_'s files: their masks, or null
     std::unordered_map<std::int32_t, bool> samePicture_;    ///< whether it's the picture its mask is for
-    std::map<DecodeJob::Key, std::uint64_t> withoutAskedMs_; ///< withoutShadow's on their way, when last asked for
+    std::map<DecodeJob::Key, std::uint64_t> withoutAskedMs_; ///< askWithoutShadow's on their way, when last asked for
     std::map<std::string, std::int32_t> namedIndex_;
     std::map<std::string, std::optional<std::int32_t>> packNamed_; ///< packNamed()'s slots by name
     SDL_GPURenderState* materialState_ = nullptr;

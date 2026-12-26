@@ -17,6 +17,7 @@
 namespace noxsdl {
 
 class GpuShaders;
+class LightMap;
 
 class ContactShade {
 public:
@@ -28,9 +29,9 @@ public:
     ContactShade(const ContactShade&) = delete;
     ContactShade& operator=(const ContactShade&) = delete;
 
-    /// Darkens the floor drawn so far.
+    /// Darkens the floor drawn so far. `light`: whose footShade each thing has of its own.
     void draw(SDL_Renderer* renderer, const Camera& camera, std::span<const lightshadow::Segment> walls,
-              std::span<const lightshadow::Caster* const> things);
+              std::span<const lightshadow::Caster* const> things, const LightMap& light);
 
 private:
     /// A box from (x, y), its half sides `along` (dx, dy) and `across`, its corners rounded by `round`; dark at its

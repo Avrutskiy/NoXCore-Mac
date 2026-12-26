@@ -27,10 +27,10 @@ namespace noxsdl::editor {
 /// The worker's images: the HD pack's when one is given and has the image, else video.bag's.
 class ThumbSource {
 public:
-    ThumbSource(const fs::path& gameDir, const fs::path& pack)
+    ThumbSource(const fs::path& gameDir, const std::shared_ptr<const nox::video::ImagePackIndex>& pack)
         : bag_(gameDir / "video.bag", gameDir / "video.idx")
     {
-        if (!pack.empty()) {
+        if (pack) {
             try {
                 pack_.emplace(pack);
             } catch (const std::exception& ex) {
@@ -86,7 +86,8 @@ public:
         }
     }
 
-    ThumbSource(const nox::things::ThingDb& things, const fs::path& gameDir, const fs::path& pack, std::shared_ptr<nox::video::VideoBag> modImages)
+    ThumbSource(const nox::things::ThingDb& things, const fs::path& gameDir,
+                const std::shared_ptr<const nox::video::ImagePackIndex>& pack, std::shared_ptr<nox::video::VideoBag> modImages)
         : ThumbSource(gameDir, pack)
     {
         art_.emplace(things);
@@ -136,10 +137,9 @@ private:
 
 namespace {
 
-/// The image box-filtered (area-averaged, premultiplied) to fit kSize, centred in the square.
-ThingThumbnails::Pixels fit(const ThumbSource::Image& img)
+/// The image box-filtered (area-averaged, premultiplied) to fit a square of `S`, centred in it.
+ThingThumbnails::Pixels fit(const ThumbSource::Image& img, int S = ThingThumbnails::kSize)
 {
-    constexpr int S = ThingThumbnails::kSize;
     // The opaque part only (sprites carry empty margins), so small things fill the cell.
     int x0 = img.width, y0 = img.height, x1 = -1, y1 = -1;
     for (int y = 0; y < img.height; ++y) {
@@ -226,6 +226,17 @@ std::uint64_t fileStamp(std::uint64_t h, const fs::path& p)
 
 namespace {
 
+/// A pixel over what's there, both with straight alpha.
+void drawOver(std::uint8_t* dst, const std::uint8_t* src)
+{
+    const float sa = src[3] / 255.0f, da = dst[3] / 255.0f;
+    const float oa = sa + da * (1 - sa);
+    for (int c = 0; c < 3; ++c) {
+        dst[c] = static_cast<std::uint8_t>(std::clamp((src[c] * sa + dst[c] * da * (1 - sa)) / oa, 0.0f, 255.0f));
+    }
+    dst[3] = static_cast<std::uint8_t>(std::clamp(oa * 255.0f, 0.0f, 255.0f));
+}
+
 /// The look's layers drawn over each other as the scene draws them (each at its own draw offset
 /// from the object's origin), each layer's material pixels shaded by its colours first, then
 /// fitted (fit). Empty if none of the images could be read.
@@ -269,13 +280,7 @@ ThingThumbnails::Pixels composite(const std::vector<LookLayer>& layers, ThumbSou
                 if (px < 0 || px >= l.w) continue;
                 const std::uint8_t* src = &l.rgba[(static_cast<std::size_t>(py) * l.w + px) * 4];
                 if (src[3] == 0) continue;
-                std::uint8_t* dst = &canvas[(static_cast<std::size_t>(cy) * cw + cx) * 4];
-                const float sa = src[3] / 255.0f, da = dst[3] / 255.0f;
-                const float oa = sa + da * (1 - sa);
-                for (int c = 0; c < 3; ++c) {
-                    dst[c] = static_cast<std::uint8_t>(std::clamp((src[c] * sa + dst[c] * da * (1 - sa)) / oa, 0.0f, 255.0f));
-                }
-                dst[3] = static_cast<std::uint8_t>(std::clamp(oa * 255.0f, 0.0f, 255.0f));
+                drawOver(&canvas[(static_cast<std::size_t>(cy) * cw + cx) * 4], src);
             }
         }
     }
@@ -283,6 +288,44 @@ ThingThumbnails::Pixels composite(const std::vector<LookLayer>& layers, ThumbSou
 }
 
 } // namespace
+
+ThingThumbnails::Pixels ThingThumbnails::compose(std::span<const Placed> pieces, int size)
+{
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (const auto& p : pieces) {
+        x0 = std::min(x0, p.x);
+        y0 = std::min(y0, p.y);
+        x1 = std::max(x1, p.x + static_cast<float>(p.image->width));
+        y1 = std::max(y1, p.y + static_cast<float>(p.image->height));
+    }
+    if (!(x1 > x0) || !(y1 > y0)) return {};
+    // (Every so many pixels of a big one: a whole room's.)
+    constexpr float kMost = 1024;
+    const int step = std::max(1, static_cast<int>(std::ceil(std::max(x1 - x0, y1 - y0) / kMost)));
+    const int cw = static_cast<int>(std::ceil((x1 - x0) / static_cast<float>(step)));
+    const int ch = static_cast<int>(std::ceil((y1 - y0) / static_cast<float>(step)));
+    std::vector<std::uint8_t> canvas(static_cast<std::size_t>(cw) * ch * 4, 0);
+    std::vector<std::uint8_t> shaded;
+    for (const auto& p : pieces) {
+        const auto& img = *p.image;
+        const std::size_t n = static_cast<std::size_t>(img.width) * img.height;
+        const std::uint8_t* rgba = img.rgba.data();
+        if (p.colours && img.material.size() == n) {
+            shaded = img.rgba;
+            shadeMaterials(shaded.data(), img.material.data(), n, *p.colours);
+            rgba = shaded.data();
+        }
+        const int left = static_cast<int>(std::lround(p.x - x0)), top = static_cast<int>(std::lround(p.y - y0));
+        for (int cy = (top + step - 1) / step; cy < ch && cy * step < top + img.height; ++cy) {
+            const std::uint8_t* row = rgba + static_cast<std::size_t>(cy * step - top) * img.width * 4;
+            for (int cx = (left + step - 1) / step; cx < cw && cx * step < left + img.width; ++cx) {
+                const std::uint8_t* src = row + static_cast<std::size_t>(cx * step - left) * 4;
+                if (src[3] != 0) drawOver(&canvas[(static_cast<std::size_t>(cy) * cw + cx) * 4], src);
+            }
+        }
+    }
+    return fit({cw, ch, canvas.data()}, size);
+}
 
 ThingThumbnails::Pixels ThingThumbnails::draw(const nox::things::ThingDb& things, std::size_t thing, ThumbSource& source, const RecordLook* look,
                                               const nox::things::ModifierDb* modifiers)
@@ -308,7 +351,8 @@ ThingThumbnails::Pixels ThingThumbnails::draw(const nox::things::ThingDb& things
     return fit(*img);
 }
 
-ThingThumbnails::ThingThumbnails(const nox::things::ThingDb& things, fs::path gameDir, fs::path imagePack, fs::path cacheDir,
+ThingThumbnails::ThingThumbnails(const nox::things::ThingDb& things, fs::path gameDir,
+                                 std::shared_ptr<const nox::video::ImagePackIndex> imagePack, fs::path cacheDir,
                                  const nox::things::ModifierDb* modifiers, std::map<std::size_t, RecordLook> looks,
                                  std::shared_ptr<nox::video::VideoBag> modImages)
     : things_(things)
@@ -352,7 +396,9 @@ std::uint64_t ThingThumbnails::cacheKey() const
     h = fnv(h, v, sizeof v);
     h = fileStamp(h, gameDir_ / "thing.bin");
     h = fileStamp(h, gameDir_ / "video.idx");
-    if (!imagePack_.empty()) h = fileStamp(h, imagePack_);
+    if (imagePack_) {
+        for (const auto& file : imagePack_->files) h = fileStamp(h, file.path);
+    }
     if (modImages_) {
         // (noxcpp: a mod project's own game data, its types and pictures: keyed by the types as
         // read and the pictures' index.)

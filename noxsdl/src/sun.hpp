@@ -1,8 +1,8 @@
 // Dynamic shadows' sun and moon (light_looks.hpp): under the open sky (outdoors.hpp) a part of the map's own light, which
 // is the same everywhere, comes from one way instead. Trees, walls and creatures throw long shadows that way
-// (sky_light.hpp), what the light falls on is a little brighter and warmer than the map's light alone, the shade a little
+// (sky_light.hpp), what the light falls on is a little brighter and warmer than the map's light alone, the shade a good deal
 // darker and cooler, and the shade of clouds drifts over. A bright map has the sun, a dark one a faint blue moon; one that's
-// black stays black. All in all a place is about as bright as it was.
+// black stays black.
 //
 // (This is the map's own light being shaded, which nothing else here does.)
 //
@@ -41,12 +41,21 @@ public:
 
     /// As SkyLight's, for its shadows.
     void gather(std::span<const lightshadow::Segment> walls, std::span<const lightshadow::Caster> casters, ShadowOutlines* outlines);
-    /// Its light added to the lights' sum over the view, the render target: less than none in the shade.
+    /// Its light added to the lights' sum over the view, the render target; to its alpha less than none in the shade.
     void add(SDL_Renderer* renderer, const Camera& camera, SDL_Texture* atlas, SDL_GPURenderState* blur);
-    /// The same at a place, 0-255, for something from `low` to `high` over the floor there.
-    std::array<float, 3> at(float x, float y, float low, float high) const;
+    /// The same at a place, 0-255, for something from `low` to `high` over the floor there: the colour, and the alpha's.
+    std::array<float, 4> at(float x, float y, float low, float high) const;
     /// For the relief, after add(): how much light it is there (0), and that times its way across (1) or down (2).
     void addWay(SDL_Renderer* renderer, const Camera& camera, int which);
+
+    /// The shadow of something small at (x, y) that glows in it itself: how much of that light, `glow`, and the map's,
+    /// `ambient` (0-1), there is to be taken there, for the shadow to be as dark as without the glow.
+    float overGlow(float x, float y, float ambient, float glow) const;
+    /// The way and how far it throws them.
+    static SkyLight::Source way();
+
+    /// How much of the sky is over a place, 0-1.
+    float open(float x, float y) const;
 
     /// How far outside the view a thing's shadow may come from.
     static constexpr float kFrom = SkyLight::kHighest * 1.6f;

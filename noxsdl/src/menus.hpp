@@ -200,10 +200,12 @@ public:
     /// Its text now (a download's progress).
     void updaterText(const std::string& text);
     void closeUpdaterDialog() { closeDialog(); }
-    /// (noxcpp) What's New (whats_new.hpp) over the main menu: the message box made as tall as `text`
-    /// (left-aligned), OK, and `linkText`'s button running `onLink`; either closes it, and so do
-    /// Enter and Escape (the pad's B). The pad starts on OK. (whats_new_window.cpp)
-    void whatsNewDialog(const std::string& title, const std::string& text, const std::string& linkText, std::function<void()> onLink);
+    /// (noxcpp) What's New (whats_new.hpp) and the warning about old files (patch_warning.hpp) over the
+    /// main menu: the message box made wider and as tall as `text` (left-aligned), OK running `onOk`,
+    /// and `linkText`'s button running `onLink`; either closes it, and so do Enter and Escape (the pad's
+    /// B), as OK. The pad starts on OK. (whats_new_window.cpp)
+    void wideDialog(const std::string& title, const std::string& text, const std::string& linkText, std::function<void()> onLink,
+                    std::function<void()> onOk = {});
     /// noxcpp's: lobby::kClientTooOldNotice in that notice (client_level_gate.hpp), for a game that
     /// wants a newer NoX Core.
     void tooOldNotice();
@@ -242,6 +244,9 @@ public:
     void setAudio(Audio* audio) { audio_ = audio; }
     /// The .plr of the character last loaded or made (empty if none): its spell bars.
     const std::filesystem::path& characterFile() const { return characterFile_; }
+    /// Whether a character has been loaded or made since the start: from then on, back in the menus
+    /// too, the game's pointer throws no sparks and its clicks make no ShellMouseBoom.
+    bool characterChosen() const { return characterChosen_; }
     /// Whether the player chose Skip Login (since its last login): games are joined with no
     /// account name, and XWIS is listed through a throwaway login.
     bool skippedLogin() const { return skippedLogin_; }
@@ -494,11 +499,12 @@ private:
     std::filesystem::path windowDir_;
     void drawBackground(gui::Window& w, gui::Painter& p);
     MenuEyes eyes_; ///< the eyes behind the menu, stepped 30 times a second
-    std::uint64_t eyesStepMs_ = 0;
+    std::optional<std::uint64_t> eyesTick_;
     std::filesystem::path gameDir_;
     std::filesystem::path saveDir_;
     std::filesystem::path saveRoot_;
     std::filesystem::path characterFile_;
+    bool characterChosen_ = false;
     bool solo_ = false;         ///< game flag 0x800 (the main menu's Solo; Multiplay clears it)
     std::string soloScreensMode_; ///< (noxcpp) the solo screens are Host Custom's for this mode (a campaign mode's)
     bool soloScreensLocal_ = false; ///< (noxcpp) ...or Game Modes' (a campaign's own row there): local

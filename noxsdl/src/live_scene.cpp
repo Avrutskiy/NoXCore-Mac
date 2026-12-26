@@ -306,6 +306,8 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
     std::unordered_map<std::uint16_t, AnimTrack> tracks;
     std::unordered_map<std::uint16_t, App::NpcPick> picks;
     std::unordered_map<std::uint16_t, App::BoulderPick> rolls;
+    std::unordered_map<std::uint16_t, App::LookPick> looks;
+    std::unordered_map<std::uint16_t, App::Trail> trails;
     std::vector<std::uint16_t> ended; // self-removing animations past their last frame
     app.anchors.clear();
     app.minionDots.clear();
@@ -402,6 +404,9 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
     const auto enchantments = [&](const Anchor& anchor, std::uint16_t nc, const nox::client::Drawable& d, const TypeArt& a,
                                   bool front) {
         const std::size_t from = out.size();
+        if (front && (d.xStatus & nox::client::kShinyStatus)) {
+            app.effects->shinySpot(anchor, nc, *app.sprites, out); // (after its DRAW, before its enchantments')
+        }
         app.effects->enchantSprites(anchor, nc, front, *app.sprites, out);
         enchantFollow(from, nc, d, a, anchor.z);
     };
@@ -438,7 +443,8 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
     // shadow painted into it.
     const bool dynamicShadows = dynamicShadowsOn(app);
     const auto withoutShadow = [&](const TypeArt& a, const nox::client::Drawable& d) {
-        return dynamicShadows && !(d.buffs & kEnchantInvisible) && castsShadow(a, *app.sprites) && !lies(a, d.animState, d.xStatus);
+        return dynamicShadows && !(d.buffs & kEnchantInvisible) &&
+               (castsShadow(a, *app.sprites) || shadowOfCaster(a, *app.art, *app.sprites));
     };
     const auto picture = [&](const nox::things::ImageRef& image, const TypeArt& a, const nox::client::Drawable& d, bool tinted) {
         const std::int32_t index = app.sprites->indexOf(image);
@@ -459,7 +465,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
         if (!a || hiddenWhileOff(*a, d.enabled, client.world().game().gameFlags) || a->editorOnly) {
             continue;
         }
-        if (dynamicShadows && shadowOfCaster(*a, *app.art, *app.sprites)) {
+        if (dynamicShadows && onlyCastersShadow(*a, *app.art, *app.sprites)) {
             continue; // (its caster has one of its own)
         }
         // A player or creature the server hasn't updated for over 5 frames isn't drawn:
@@ -475,9 +481,10 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
             }
         }
         // One-shot animations run from when the state began, which we see as a state change.
-        AnimTrack track{d.animState, time};
+        AnimTrack track{.state = d.animState, .start = time};
         if (const auto it = app.animTracks.find(netCode); it != app.animTracks.end()) {
             const AnimTrack& was = it->second;
+            track.facing = was.facing;
             // A player landing from a jump (JUMP 3, RUNNING_JUMP 7) goes to WALK (4) for at least
             // a frame, IDLE (0) if that frame had no move, before its next move makes it RUN (6):
             // the server's state machine lands in walk (Plr_UpdateState). Not shown: the jump's
@@ -506,10 +513,13 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
         if (d.frame) {
             noteFrame(track.steps, *d.frame, time);
         }
-        tracks[netCode] = track;
-
         Pose pose;
         pose.direction = d.direction;
+        if (a->drawFn == DrawFn::Monster || a->drawFn == DrawFn::Maiden) {
+            // (MonsterDraw: it turns, but no more than about four times a second.)
+            pose.direction = nox::client::heldFacing(track.facing, d.direction, d.animState, static_cast<std::uint32_t>(std::max(time, 0.0)));
+        }
+        tracks[netCode] = track;
         pose.animState = track.state;
         pose.variant = d.frame.value_or(static_cast<std::uint8_t>(netCode));
         if (a->drawFn == DrawFn::Door) {
@@ -541,6 +551,23 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
         if (d.frame) {
             pose.frameWay = static_cast<std::int8_t>(track.steps.way);
             pose.frameSince = track.steps.since;
+        }
+        if (a->drawFn == DrawFn::Monster && (a->subclasses & nox::client::kLookAroundSubclass) && d.animState == nox::client::kLookAroundState) {
+            // A creature that looks around as it stands: its head is the client's to turn, from
+            // the server's frame as it came to stand (client/state_draw.hpp).
+            const auto step = static_cast<std::uint32_t>(std::max(time, 0.0)) / nox::client::kLookAroundStep;
+            App::LookPick pick{step, {.frame = d.frame.value_or(0)}};
+            if (const auto it = app.looks.find(netCode); it != app.looks.end()) {
+                pick = it->second;
+            }
+            if (pick.step != step) {
+                pick.step = step;
+                nox::client::lookAroundStep(
+                    pick.look, pick.look.waits() ? nox::util::uniform_int_distribution<int>(0, 100)(app.rng) : 0);
+            }
+            looks[netCode] = pick;
+            pose.variant = static_cast<std::uint8_t>(pick.look.frame);
+            pose.frameWay = 0; // (held: the server's timing isn't its)
         }
         auto p = app.interpolator.position(netCode, d);
         // A script mode's draw scale on it (App::modeDrawScales: nox.setDrawScale), for its body's
@@ -696,6 +723,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
                 }
                 PlayerLook look{npc->armorEquip, npc->weaponEquip, d.buffs};
                 look.drawableState = drawableState;
+                look.hdArt = app.hdPlayerArt;
                 layers = playerLayers(body->draw, npcPose, look);
                 if (dynamicShadows) {
                     app.dynamic.outlines.look(netCode, {a, &body->draw, npcPose, look, drawScale});
@@ -764,6 +792,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
 
         if (a->draw.kind == nox::things::DrawKind::Player) {
             PlayerLook look{d.armorEquip, d.weaponEquip, d.buffs};
+            look.hdArt = app.hdPlayerArt;
             const nox::client::PlayerEntry* player = nullptr;
             std::optional<NamePlate> plateHere;
             const auto frame = static_cast<std::uint32_t>(time);
@@ -781,6 +810,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
                 look.weaponEquip = player->weaponEquip;
                 // (a muted player's line makes no bubble: playerCanTalkMB)
                 const bool bubbleUp = hasChatBubble(client.world(), netCode, frame) && !app.muted.contains(netCode);
+                look.talking = bubbleUp;
                 plateHere = namePlate(client, *player, d, p.x, p.y, bubbleUp, gameFlags(app), app.partyNames);
                 // (Who's editing) An editor of the map editor session we're in: the pencil with
                 // their name (shown where the name would be, so not over the invisible).
@@ -1004,6 +1034,29 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
                     overlay(netCode, d, *a, p.x, p.y, p.z, [&app, spot](SDL_Renderer*, const Camera&) { app.modeLabelSpots.push_back(spot); });
                 }
             }
+            if (a->afterImages) {
+                // Drawn again where it was these last frames, fainter and fainter.
+                auto& trail = trails[netCode];
+                if (const auto it = app.trails.find(netCode); it != app.trails.end()) {
+                    trail = it->second;
+                }
+                if (const auto frame = static_cast<std::uint32_t>(std::max(time, 0.0)); trail.frame != frame) {
+                    trail.frame = frame;
+                    trail.images.step({p.x, p.y});
+                }
+                const auto blend01 = static_cast<float>(std::max(time, 0.0) - std::floor(std::max(time, 0.0)));
+                const MapView::SceneSprite body = out.back();
+                for (std::size_t i = 1; i < trail.images.count; ++i) {
+                    const auto was = trail.images.image(i, blend01);
+                    MapView::SceneSprite image = body;
+                    image.x += was.x - p.x;
+                    image.y += was.y - p.y;
+                    image.alpha = static_cast<std::uint8_t>(body.alpha * nox::client::AfterImages::alpha(i) / 255);
+                    image.fadeMin = true;
+                    image.image = -1; // (no shadow of its own)
+                    out.push_back(std::move(image));
+                }
+            }
             // What its DRAW draws over that image through the same generic draw (MonsterGeneratorDraw's
             // fifth animation): the same marks, coloured alike.
             FrameBlend overBlend;
@@ -1052,6 +1105,10 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
             (!sight || sight->drawableSeenOnScreen(*a, SightMap::liveKey(netCode), p.x, p.y, p.z, d.special.value_or(0), d.drawn))) {
             overlay(netCode, d, *a, p.x, p.y, p.z, [&app, netCode](SDL_Renderer*, const Camera&) { app.minimap->markDrawn(netCode); });
         }
+        if (a->drawFn == DrawFn::BlackPowder) {
+            overlay(netCode, d, *a, p.x, p.y, p.z, [x = p.x, y = p.y](SDL_Renderer* r, const Camera& c) { drawBlackPowder(r, c, x, y); });
+            out.back().sortY = p.y - MapView::kBelow; // (BELOW: it lies on the floor)
+        }
         // FlagDraw's team name over the flag (drawFlagLabels).
         if (a->drawFn == DrawFn::Flag && app.font && app.namePlates && (client.world().game().gameFlags & 0x80)) {
             overlay(netCode, d, *a, p.x, p.y, p.z, [&app, netCode](SDL_Renderer*, const Camera&) { app.flagLabels.push_back(netCode); });
@@ -1077,6 +1134,18 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
     // net code (extent | 0x8000). Not round an invisible one unless we see the invisible.
     Anchors staticAnchors;
     if (app.view) {
+        // First the blinking star over those marked with one.
+        for (const std::uint16_t extent : app.view->shinyStatics()) {
+            const auto o = app.view->staticLook(extent);
+            if (!o || !o->art || !o->drawn || hiddenWhileOff(*o->art, o->enabled) || o->art->floorDecal) {
+                continue;
+            }
+            const std::size_t from = out.size();
+            app.effects->shinySpot({.x = o->x, .y = o->y, .typeId = o->typeId}, extent, *app.sprites, out);
+            for (std::size_t i = from; i < out.size(); ++i) {
+                out[i].sortY = o->sortKey;
+            }
+        }
         const auto& states = client.world().game().statics;
         for (const std::uint16_t extent : app.view->enchantedStatics()) {
             const auto state = states.find(extent);
@@ -1085,7 +1154,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
             }
             const auto& st = state->second;
             const auto o = app.view->staticLook(extent);
-            if (!o || !o->art || hiddenWhileOff(*o->art, o->enabled)) {
+            if (!o || !o->art || !o->drawn || hiddenWhileOff(*o->art, o->enabled)) {
                 continue;
             }
             const auto nc = static_cast<std::uint16_t>(extent | 0x8000u);
@@ -1117,6 +1186,8 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
     }
     app.npcPicks = std::move(picks);
     app.boulderRolls = std::move(rolls);
+    app.looks = std::move(looks);
+    app.trails = std::move(trails);
     // The map's useable objects (levers, switches, buttons) are under the mouse too; the one
     // furthest forward wins against the drawables (clientOnCursorHover goes through both alike).
     if (app.view) {
@@ -1544,7 +1615,7 @@ std::vector<LightSource> frameLights(App& app, const std::set<std::uint32_t>& li
             // A few swords and helms on the floor give more light than the torch over them: nobody there would have a
             // shadow. (One a script has set is a light like any other.)
             if (a->foundByGlow && !d.lightIntensity && !d.lightColor) {
-                light.carried = light.glow = light.shadowless = true;
+                light.carried = light.glow = light.item = light.shadowless = true;
             }
             light.fire = (a->classes & ObjectClass::Fire) != 0 && !d.lightIntensity && !d.lightColor;
             // (A missile by how high it's drawn, anything else by its top, as the map's.)

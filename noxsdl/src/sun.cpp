@@ -12,17 +12,18 @@ namespace noxsdl {
 
 namespace {
 
-// The way it throws shadows, one long, and how far for each unit of height.
+// The way it throws shadows, one long, and how far for each unit of height: as the painted ones fall.
 constexpr float kDirX = -0.97f;
 constexpr float kDirY = -0.243f;
 constexpr float kDay = 1.3f;
 constexpr float kCrown = 0.2f; // how wide a tree's crown is to each side, for each unit of height
-// Times the map's light: in the sun, and in the shade.
+// Times the map's light, in the sun; and how much of that the shade takes at the default darkness.
 constexpr std::array<float, 3> kSunny{1.2f, 1.15f, 1.03f};
-constexpr std::array<float, 3> kShady{0.53f, 0.51f, 0.56f};
+constexpr std::array<float, 3> kShady{0.725f, 0.722f, 0.65f};
 constexpr std::array<float, 3> kMoonlit{1.12f, 1.14f, 1.16f};
-constexpr std::array<float, 3> kNight{0.7f, 0.72f, 0.76f};
+constexpr std::array<float, 3> kNight{0.554f, 0.544f, 0.509f};
 constexpr std::array<float, 3> kMoon{0.05f, 0.062f, 0.078f}; // and this on top, once there's any light at all
+constexpr float kNoMoon = 0.86f; // how much of that the shade takes, as kShady
 constexpr float kClouds = 0.55f; // how much of it one keeps off
 constexpr float kDriftX = 0.7f;  // world units a game frame
 constexpr float kDriftY = 0.25f;
@@ -107,8 +108,10 @@ void Sun::begin(Rgb map, Rgb ambient, float cover, double time, const std::vecto
     const float left = 1 - 0.85f * std::clamp(cover, 0.0f, 1.0f);
     for (std::size_t i = 0; i < 3; ++i) {
         const float own = static_cast<float>(ambient[i]) / 255;
-        const float lit = own * std::lerp(kMoonlit[i], kSunny[i], day) + kMoon[i] * (1 - day) * std::min(shown / 25, 1.0f);
-        const float shade = own * std::lerp(kNight[i], kShady[i], day);
+        const float moon = kMoon[i] * (1 - day) * std::min(shown / 25, 1.0f);
+        const float full = own * std::lerp(kMoonlit[i], kSunny[i], day);
+        const float lit = full + moon;
+        const float shade = full * (1 - std::lerp(kNight[i], kShady[i], day)) + moon * (1 - kNoMoon);
         light_[i] = (lit - shade) * left;
         less_[i] = (own - shade) * left;
     }
@@ -163,11 +166,8 @@ void Sun::addWay(SDL_Renderer* renderer, const Camera& camera, int which)
     }
 }
 
-std::array<float, 3> Sun::at(float x, float y, float low, float high) const
+float Sun::open(float x, float y) const
 {
-    if (!gathered_) {
-        return {};
-    }
     // (The cells' values are for their middles, as the texture's.)
     const float gx = std::clamp(x / outdoors::kCell - 0.5f, 0.0f, outdoors::kCells - 1.001f);
     const float gy = std::clamp(y / outdoors::kCell - 0.5f, 0.0f, outdoors::kCells - 1.001f);
@@ -176,7 +176,32 @@ std::array<float, 3> Sun::at(float x, float y, float low, float high) const
     const auto cell = [&](std::size_t cx, std::size_t cy) { return static_cast<float>((*cells_)[cy * outdoors::kCells + cx]) / 255; };
     const float fx = gx - static_cast<float>(ix);
     const float fy = gy - static_cast<float>(iy);
-    const float open = std::lerp(std::lerp(cell(ix, iy), cell(ix + 1, iy), fx), std::lerp(cell(ix, iy + 1), cell(ix + 1, iy + 1), fx), fy);
+    return std::lerp(std::lerp(cell(ix, iy), cell(ix + 1, iy), fx), std::lerp(cell(ix, iy + 1), cell(ix + 1, iy + 1), fx), fy);
+}
+
+SkyLight::Source Sun::way() { return {{}, kDirX, kDirY, kDay}; }
+
+float Sun::overGlow(float x, float y, float ambient, float glow) const
+{
+    const float open = gathered_ ? this->open(x, y) : 0;
+    const float own = ambient + glow;
+    if (!(open > 0) || !(glow > 0) || !(own > 0)) {
+        return 0;
+    }
+    const auto bright = [](const std::array<float, 3>& of) { return 0.3f * of[0] + 0.59f * of[1] + 0.11f * of[2]; };
+    const float less = bright(less_) * open;
+    const float gets = sky_.share(x, y, 0, 0) * (1 - clouds_ * cloud(x - drift_[0], y - drift_[1]));
+    const float lit = bright(light_) * open * gets - less; // (what it adds there, and in the shadow -less)
+    if (!(ambient + lit > 0)) {
+        return 0;
+    }
+    const float dark = std::max(ambient - less, 0.0f) / (ambient + lit); // (the shadow's without the glow)
+    return std::clamp(1 - (less + dark * (own + lit)) / own, 0.0f, 1.0f);
+}
+
+std::array<float, 4> Sun::at(float x, float y, float low, float high) const
+{
+    const float open = gathered_ ? this->open(x, y) : 0;
     if (!(open > 0)) {
         return {};
     }
@@ -184,6 +209,9 @@ std::array<float, 3> Sun::at(float x, float y, float low, float high) const
     // What things keep off it: each as wide as it is, or a tree's crown, softly at the sides.
     casterCells_.around(x, y, SkyLight::kHighest * (kDay + kCrown), [&](std::uint32_t i) {
         const lightshadow::Caster& c = casters_[i];
+        if (c.slight) {
+            return; // (on the floor alone)
+        }
         const float dx = x - c.x;
         const float dy = y - c.y;
         const float along = dx * kDirX + dy * kDirY;
@@ -201,9 +229,11 @@ std::array<float, 3> Sun::at(float x, float y, float low, float high) const
         lit *= 1 - 0.85f * part * (1 - smooth(0.5f, 1, across / wide));
     });
     lit *= 1 - clouds_ * cloud(x - drift_[0], y - drift_[1]);
-    std::array<float, 3> out{};
+    std::array<float, 4> out{};
+    constexpr std::array<float, 3> kBright{0.3f, 0.59f, 0.11f};
     for (std::size_t i = 0; i < 3; ++i) {
-        out[i] = (light_[i] * lit - less_[i]) * open * 255;
+        out[i] = (light_[i] - less_[i]) * open * 255;
+        out[3] += (light_[i] * lit - less_[i]) * open * 255 * kBright[i];
     }
     return out;
 }

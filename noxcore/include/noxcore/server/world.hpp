@@ -258,6 +258,7 @@ struct PlayerControl {
     std::u16string name;
     std::string serial;
     std::uint8_t hurtLookWait = 0;    ///< frames till the next look (7 after a cry)
+    std::uint16_t shocked = 0;        ///< frames left it may be shown twitching (2 at each hurt by electricity)
     bool running = false;         ///< this frame's choice (Plr_UpdateState's)
     std::uint32_t strength = 0;   ///< (a network game's: its class's best)
     std::uint8_t level = 10;      ///< Player->Level: a solo game's stats grow with it (1-10)
@@ -2262,8 +2263,8 @@ public:
         std::uint32_t visit = 0;
         std::uint32_t stamp = 0;
         std::uint16_t flags = 0;
-        /// Water at one of its edges' middles (the path finder's dryTile, by the floor, which
-        /// stands from the map's load): 0 not looked at yet, 1 none, 2 water.
+        /// Lava (floor 6) at an edge midpoint, cached by dryTile for this map.
+        /// Despite the field name, 0 means unchecked, 1 clear, 2 lava.
         std::uint8_t water = 0;
     };
     std::vector<PathTile> pathTiles;

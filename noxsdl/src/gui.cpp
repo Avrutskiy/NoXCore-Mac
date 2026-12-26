@@ -169,6 +169,24 @@ void Painter::image(const std::string& name, int x, int y)
     drawSprite(ref ? res_.sprites.get(*ref) : modImage(name), x, y);
 }
 
+void Painter::imageAlpha(const std::string& name, int x, int y, Uint8 alpha)
+{
+    if (!alpha) {
+        return;
+    }
+    const auto ref = namedImage(res_.things, name);
+    const Sprite* s = ref ? res_.sprites.get(*ref) : modImage(name);
+    if (!s || !s->texture) {
+        return;
+    }
+    // Restore the shared atlas page before drawing other controls.
+    Uint8 saved = 255;
+    SDL_GetTextureAlphaMod(s->texture, &saved);
+    SDL_SetTextureAlphaMod(s->texture, static_cast<Uint8>((saved * alpha + 127) / 255));
+    drawSprite(s, x, y);
+    SDL_SetTextureAlphaMod(s->texture, saved);
+}
+
 void Painter::image(const std::string& name, int x, int y, bool dim)
 {
     const auto ref = namedImage(res_.things, name);
@@ -380,6 +398,7 @@ Slide* Gui::slideIn(Window* window, SDL_Point from, SDL_Point speedIn, SDL_Point
     s->window = window;
     s->to = {window->rect.x, window->rect.y};
     s->from = from;
+    s->origin = from;
     s->speedInXY = speedIn;
     s->speedOutXY = speedOut;
     window->rect.x = from.x;
@@ -398,6 +417,8 @@ void Gui::slideOut(Slide* slide, std::function<void()> onOut)
         return;
     }
     slide->out = true;
+    slide->origin = {slide->window->rect.x, slide->window->rect.y};
+    slide->startMs.reset();
     slide->done = false;
     slide->onOut = std::move(onOut);
     res_.sound(0x39B); // ShellSlideOut (the screens' leaving, the like)
@@ -410,37 +431,39 @@ bool Gui::sliding() const
 
 void Gui::update(std::uint64_t nowMs)
 {
-    if (lastStepMs_ == 0) {
-        lastStepMs_ = nowMs;
-    }
     std::vector<std::function<void()>> finished;
-    // Fixed 33 ms steps (30 a second), however often it's called.
-    while (nowMs - lastStepMs_ >= 33) {
-        lastStepMs_ += 33;
-        for (auto& s : slides_) {
-            if (s->done) {
-                continue;
+    // The speeds are pixels per original 30 Hz step. Sample the
+    // whole journey each refresh so rounding never accumulates. Start on the
+    // first update to exclude time spent loading or playing the intro.
+    for (auto& s : slides_) {
+        if (s->done) {
+            continue;
+        }
+        if (!s->startMs || nowMs < *s->startMs) {
+            s->startMs = nowMs;
+        }
+        const auto elapsed = nowMs - *s->startMs;
+        const auto position = [elapsed](int start, int goal, int speed) {
+            if (!speed || start == goal) {
+                return goal;
             }
-            const SDL_Point target = s->out ? s->from : s->to;
-            const SDL_Point speed = s->out ? s->speedOutXY : s->speedInXY;
-            const auto step = [](int& v, int goal, int by) {
-                if (by == 0 || v == goal) {
-                    v = goal;
-                    return;
-                }
-                v += by;
-                if ((by > 0 && v > goal) || (by < 0 && v < goal)) {
-                    v = goal;
-                }
-            };
-            step(s->window->rect.x, target.x, speed.x);
-            step(s->window->rect.y, target.y, speed.y);
-            if (s->window->rect.x == target.x && s->window->rect.y == target.y) {
-                s->done = true;
-                if (s->out && s->onOut) {
-                    finished.push_back(std::move(s->onOut));
-                    s->onOut = nullptr;
-                }
+            const double distance = std::abs(static_cast<double>(speed)) * 30.0 * static_cast<double>(elapsed) / 1000.0;
+            if (distance >= std::abs(static_cast<double>(goal) - start)) {
+                return goal;
+            }
+            const int moved = static_cast<int>(std::lround(distance));
+            return start < goal ? start + moved : start - moved;
+        };
+        const SDL_Point target = s->out ? s->from : s->to;
+        const SDL_Point speed = s->out ? s->speedOutXY : s->speedInXY;
+        auto& rect = s->window->rect;
+        rect.x = position(s->origin.x, target.x, speed.x);
+        rect.y = position(s->origin.y, target.y, speed.y);
+        if (rect.x == target.x && rect.y == target.y) {
+            s->done = true;
+            if (s->out && s->onOut) {
+                finished.push_back(std::move(s->onOut));
+                s->onOut = nullptr;
             }
         }
     }
@@ -558,6 +581,18 @@ bool Gui::navigate(NavInput input)
         notePadTyping(this, focus_); // (the pad's on-screen keyboard opens on it)
     }
     return took;
+}
+
+void Window::restack()
+{
+    if (!parent) {
+        return;
+    }
+    auto& siblings = parent->children;
+    const auto it = std::ranges::find(siblings, this, &std::unique_ptr<Window>::get);
+    if (it != siblings.end()) {
+        std::rotate(it, it + 1, siblings.end());
+    }
 }
 
 void Gui::drawWindow(Window& w, Painter& p)
@@ -1117,6 +1152,18 @@ Window* Gui::hitTop(int x, int y, bool press)
     return hitScene(scene(), x, y, press);
 }
 
+bool Gui::overWindow(float x, float y, int width, int height)
+{
+    const SDL_FPoint at = layoutPoint(x, y, width, height);
+    return hitTop(static_cast<int>(std::floor(at.x)), static_cast<int>(std::floor(at.y)), false) != nullptr;
+}
+
+const Window* Gui::pressTarget(float x, float y, int width, int height)
+{
+    const SDL_FPoint at = layoutPoint(x, y, width, height);
+    return hitTop(static_cast<int>(std::floor(at.x)), static_cast<int>(std::floor(at.y)), true);
+}
+
 void Gui::dragSlider(Window& w, SDL_Point at)
 {
     // The value under the mouse, as the drawing places the thumb (10 pixels unless set) along the track; the
@@ -1185,6 +1232,9 @@ bool Gui::handleEvent(const SDL_Event& event, int width, int height)
         }
         return h != nullptr;
     }
+    case SDL_EVENT_MOUSE_WHEEL:
+        // The window under the mouse has it, whether it does anything with it or not.
+        return overWindow(event.wheel.mouse_x, event.wheel.mouse_y, width, height);
     case SDL_EVENT_TEXT_EDITING: {
         // (noxcpp) The input method's composition, drawn in the field until it's typed.
         if (!focus_ || !focus_->enabled() || focus_->type != WindowType::EntryField) {

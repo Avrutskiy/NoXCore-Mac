@@ -966,14 +966,19 @@ void GameHost::sendReports(std::uint8_t peer, ServerObject& unit)
 namespace {
 
 /// A player's record (SrvNet_SendPlayerObj): its position (Math_FloatToInt: truncated), its
-/// facing, and what it's doing (no frame for the states so far).
-UpdateRecord playerRecord(const ServerObject& o, const World& world)
+/// facing, and what it's doing (no frame for the states so far). Shocked, it's shown twitching
+/// (ELECTRIC_ZAP) 3 times in 11, each viewer's record drawn for itself; not one electrocuted.
+UpdateRecord playerRecord(const ServerObject& o, const World& world, std::minstd_rand& rng)
 {
     const auto coord = [](float v) { return static_cast<std::uint16_t>(std::clamp(v, 0.0f, 65535.0f)); };
     UpdateRecord r{UpdateRecord::Kind::Player, static_cast<std::uint16_t>(o.extent), o.type, coord(o.x), coord(o.y),
                    directionNibble(o.direction), 0xFF, 0};
     if (o.player) {
         r.state = playerAnimation(o, r.frame, &world);
+        if (o.player->shocked != 0 && 7 < nox::util::uniform_int_distribution<int>(0, 10)(rng) && r.state != 0x33) {
+            r.state = 0x32;
+            r.frame = 0xFF;
+        }
     }
     return r;
 }
@@ -1131,7 +1136,7 @@ void GameHost::updatePlayer(HostedPlayer& p)
         }
         seen = o.health;
     };
-    UpdateRecord self = playerRecord(*unit, world);
+    UpdateRecord self = playerRecord(*unit, world, server_.fight().rng);
     if (!observing) {
         healthDelta(*unit, unit->healthSeen[slot]); // (SrvNet_UpdatePlayer's SrvNet_SendPlayerObj of its own unit)
     }
@@ -1186,7 +1191,7 @@ void GameHost::updatePlayer(HostedPlayer& p)
         r.x = static_cast<std::uint16_t>(std::clamp(o.x, 0.0f, 65535.0f));
         r.y = static_cast<std::uint16_t>(std::clamp(o.y, 0.0f, 65535.0f));
         if (o.classes & oc::Player) {
-            r = playerRecord(o, world);
+            r = playerRecord(o, world, server_.fight().rng);
             healthDelta(o, o.healthSeen[slot]); // (SrvNet_SendPlayerObj)
         } else if (o.classes & 0x200000u) {
             r.kind = UpdateRecord::Kind::Complex;
@@ -1248,8 +1253,9 @@ void GameHost::updatePlayer(HostedPlayer& p)
     // a door its direction (MSG_DOOR_ANGLE); an elevator its height / 4, a shaft its elevator's
     // (none: 0), as its frame (MSG_DRAW_FRAME 0x39); a pressure plate whether it's pressed
     // (MSG_PENTAGRAM_ACTIVATE 0xB4); a teleport pentagram its frame (MSG_DRAW_FRAME), a Spike
-    // whether it's off; the rest what's owed (special: a lever's frame); an obelisk its mana
-    // (MSG_OBELISK_CHARGE). Never a record in the stream: the client draws these from its own map.
+    // whether it's off; an obelisk its mana (MSG_OBELISK_CHARGE). Then, of every kind, what's owed
+    // (special: a lever's frame, an obelisk's enchantments). Never a record in the stream: the
+    // client draws these from its own map.
     const auto spriteState = [&](ServerObject& o) {
         const std::uint16_t code = netCodeOf(o); // (extent | 0x8000: the client's own copy)
         if (o.subclasses & 0x18u) {
@@ -1270,9 +1276,7 @@ void GameHost::updatePlayer(HostedPlayer& p)
             notices.insert(notices.end(), {static_cast<std::uint8_t>(net::Op::PentagramActivate), static_cast<std::uint8_t>(code),
                                            static_cast<std::uint8_t>(code >> 8),
                                            static_cast<std::uint8_t>(o.trigger && (o.trigger->flags & 1u) ? 1 : 0)});
-        } else if (!(o.classes & 0xC000u)) {  // (0xC000: elevators and their shafts)
-            special(o);
-        } else {
+        } else if (o.classes & 0xC000u) {  // (0xC000: elevators and their shafts)
             int level = o.elevatorLevel;
             if (o.classes & 0x8000u) {
                 const ServerObject* e = o.elevatorLink ? world.byExtent(o.elevatorLink) : nullptr;
@@ -1281,6 +1285,7 @@ void GameHost::updatePlayer(HostedPlayer& p)
             notices.insert(notices.end(), {static_cast<std::uint8_t>(net::Op::DrawFrame), static_cast<std::uint8_t>(code), static_cast<std::uint8_t>(code >> 8),
                                            static_cast<std::uint8_t>(static_cast<std::uint8_t>(level) >> 2)});
         }
+        special(o);
         o.syncMask &= ~bit;
     };
     // (What's in view, as getUnitsInRectAdv finds it in the map grid, in its order:

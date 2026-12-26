@@ -465,12 +465,35 @@ void ServerOptions::setupBotsPage()
     refreshBots();
 }
 
+void ServerOptions::tabPictures(std::span<const std::int32_t> row, std::int32_t chosen)
+{
+    bool left = true;
+    for (const std::int32_t id : row) {
+        if (id == chosen) {
+            left = false;
+            continue;
+        }
+        if (gui::Window* w = window_->find(id)) {
+            w->backgroundImage = left ? "UITabs3" : "UITabs2";
+            if (!w->disabledImage.empty()) {
+                w->disabledImage = w->backgroundImage;
+            }
+        }
+    }
+}
+
 void ServerOptions::showTab(Tab tab)
 {
     // The Game tab's page (0x27B0), the Server tab's (0x27AF: its General, Access and Teams
     // pages), or noxsdl's Bots tab's.
     botsShown_ = tab == Tab::Bots;
     showTypes(false);
+    // (The tab clicked goes under the window's frame.)
+    const std::int32_t chosen = tab == Tab::Game ? kGameTab : tab == Tab::Server ? kServerTab : kBotsTab;
+    if (gui::Window* w = window_->find(chosen)) {
+        w->restack();
+    }
+    tabPictures(std::array{kGameTab, kServerTab, kBotsTab}, chosen);
     if (gui::Window* game = window_->find(kPages)) {
         game->show(tab == Tab::Game);
     }
@@ -1057,12 +1080,20 @@ bool ServerOptions::handleEvent(SDL_Window* sdlWindow, const SDL_Event& event, i
         break;
     case SDL_EVENT_MOUSE_WHEEL:
         // (noxcpp) The wheel over the map list, its slider or its arrows scrolls the list a line a
-        // notch, as its arrows do.
-        if (const gui::Window* h = gui_.hovered();
-            h && event.wheel.y != 0 && (h->id == kMapList || h->id == kMapSlider || h->id == kMapUp || h->id == kMapDown)) {
-            if (const gui::Window* list = window_->find(kMapList); list && !list->hidden()) {
-                const int notches = static_cast<int>(event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y : event.wheel.y);
-                scrollMaps(list->scroll - notches);
+        // notch, as its arrows do; over a list of the Server tab's pages, that one. Anywhere else on
+        // the window it does nothing (nor to the game behind).
+        // (By the window a press would go to: the hover finds the disabled border laid over the page.)
+        if (const gui::Window* h = gui_.pressTarget(event.wheel.mouse_x, event.wheel.mouse_y, width, height);
+            h && event.wheel.y != 0) {
+            if (h->id == kMapList || h->id == kMapSlider || h->id == kMapUp || h->id == kMapDown) {
+                if (const gui::Window* list = window_->find(kMapList); list && !list->hidden()) {
+                    const int notches = static_cast<int>(event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y : event.wheel.y);
+                    scrollMaps(list->scroll - notches);
+                    took = true;
+                    break;
+                }
+            }
+            if (wheelServerList(h->id, (event.wheel.y > 0) == (event.wheel.direction != SDL_MOUSEWHEEL_FLIPPED))) {
                 took = true;
                 break;
             }

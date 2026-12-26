@@ -113,6 +113,7 @@ void dynamicLights(App& app, std::vector<LightSource>& lights, Rgb mapAmbient, R
     }
     const bool mood = on && d.looks.mood;
     app.light.setHot(mood ? mood::kHot : 0);
+    app.light.setDarkness(d.shadowDarkness);
     if (mood) {
         mood::warm(lights, time);
     }
@@ -158,17 +159,17 @@ void buildShadows(App& app, const std::set<std::uint32_t>& liveCodes, const Sigh
     occluders.gather(app, liveCodes, sight, area);
     app.light.buildShadows(occluders.walls(), occluders.casters(), &outlines, occluders.highWalls());
     outlines.draw(app.renderer, app.light.outlineAtlas());
+    if (!contact) {
+        return;
+    }
     // After the floor's own things (rugs, plates), before the walls and what stands (scene::groups);
     // placed at the eye, always in sight.
     MapView::SceneSprite contacts;
     contacts.sortY = -MapView::kBelow * 0.6f;
     contacts.lightX = sight ? static_cast<float>(sight->region().eyeX()) : camera.x;
     contacts.lightY = sight ? static_cast<float>(sight->region().eyeY()) : camera.y;
-    contacts.draw = [&app, contact](SDL_Renderer* renderer, const Camera& at) {
-        if (contact) {
-            app.dynamic.contactShade->draw(renderer, at, app.dynamic.occluders.walls(), app.dynamic.occluders.standing());
-        }
-        app.dynamic.occluders.drawContacts(renderer, at);
+    contacts.draw = [&app](SDL_Renderer* renderer, const Camera& at) {
+        app.dynamic.contactShade->draw(renderer, at, app.dynamic.occluders.walls(), app.dynamic.occluders.standing(), app.light);
     };
     extra.push_back(std::move(contacts));
 }

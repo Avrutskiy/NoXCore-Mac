@@ -635,3 +635,196 @@ use WoundedWarrior IDLE
 # A dying player gone to dust: the black figure in it is the effect, and casts nothing. (A redrawn one is as dark
 # as new art's shadows.)
 skip NewPlayer DUST/NAKED
+
+# The shocked player's bones have a black body round them.
+outlined NewPlayer ELECTRIC_ZAP/NAKED
+
+# The standing stones' shadows are things of their own, with the grass round the stone's foot in the same picture: that stays.
+cut 132124 0 0 60 83
+cut 132124 0 83 60 12 dark 24
+cut 132125 0 0 42 85
+cut 132125 32 85 10 4
+cut 132125 0 85 42 9 dark 24
+cut 132126 0 0 43 90
+cut 132126 0 90 43 2 dark 24
+cut 132127 0 0 34 50
+cut 132127 0 49 6 8
+cut 132127 0 49 30 11 dark 16
+cut 132128 0 0 27 37
+cut 132128 0 37 10 5
+cut 132128 0 37 27 6 dark 16
+cut 132129 0 0 40 64
+cut 132129 0 64 37 7 dark 16
+cut 132130 0 0 41 57
+cut 132130 0 57 41 5 dark 24
+cut 132131 0 0 34 67
+cut 132131 0 67 31 3 dark 24
+cut 132132 0 0 20 52
+cut 132132 0 52 20 2 dark 24
+cut 132134 0 0 32 44
+cut 132134 0 44 17 9
+cut 132134 0 44 32 10 dark 16
+# And the stones themselves, whose sides those shadows used to hide. Blades of grass and specks as dark as the shadow go;
+# where a side or a top is cut off straight it gets a round one, and in the grass at the foot the ground between the
+# blades goes, so that no edge is left there.
+cut 132115 63 22 2 13
+cut 132116 0 119 8 17
+cut 132117 0 137 4 5
+cut 132118 0 82 5 10
+cut 132120 0 85 3 14
+cut 132121 47 1 1 1
+cut 132121 52 2 2 1
+cut 132121 55 3 4 1
+cut 132121 61 4 3 1
+cut 132121 0 64 7 36
+cut 132122 0 93 6 17
+cut 132123 0 87 2 6
+cut 132133 0 83 4 6
+trim 132115 left 100:0 113:2 126:4 135:6.3 141:10 147:16 155:25
+trim 132115 right 16:60 30:62 44:62.6 60:61 76:59.4 92:60 108:62 122:62.6 134:61 144:56.5 150:51.5 157:41
+trim 132115 top 26:1.4 31:0.4 35:0 38:0.4 43:1.5
+foot 132115 9 95
+trim 132116 right 76:75 90:76.4 100:77 110:76 120:74 130:71 138:67 144:61 149:52
+trim 132116 top 30:1.4 35:0.3 38:0 41:0.3 46:1.5
+foot 132116 9 95
+trim 132117 right 100:78 112:80 122:80.4 130:79 137:75.5 143:70 150:59 157:34
+foot 132117 9 95
+trim 132118 right 74:87.5 83:89 91:88 98:85.5 104:81 111:72
+foot 132118 9 95
+trim 132119 top 35:1.6 40:0.5 45:0 49:0.5 54:1.7
+foot 132119 9 95
+trim 132120 top 50:1.4 54:0.4 58:0 61:0.4 65:1.5
+foot 132120 9 95
+trim 132121 left 66:10.5 76:7 86:7.4 94:8.8 101:11 108:14
+foot 132121 9 95
+trim 132122 top 30:6.5 36:3 40:1.6 45:0.5 50:0 55:0.7 59:2.2 63:4.6 67:8
+foot 132122 9 95
+foot 132123 9 95
+trim 132133 right 62:45 74:47 84:46.4 92:44.6 98:41 103:32
+foot 132133 9 95
+
+# What's picked up, and what's walked through: crops, plants, rubble, things breaking.
+colour BlackFlag animation 8 8 8          # (its cloth is black)
+use BluePotion image
+cut BluePotion image 0 11 13 12 dark 8
+colour Cider image 8 8 8
+cut Cider image 0 13 5 7 dark 33
+use AbilityBook images
+use AmuletOfTeleportation image
+use AutoMap image
+use BarrelBreaking animation
+use BarrelBreakingLOTD animation
+use BlackPotion image
+use BookOfOblivion image
+use BootsOfSpeed images
+use BraceletofAccuracy images
+use Breastplate image
+use BridgeGuardsBoots image
+use ChainCoif image
+use ChainLeggings image
+use ChainTunic image
+use CoffinBreaking1 animation
+use CoffinBreaking2 animation
+use CoffinBreaking3 animation
+use CoffinBreaking4 animation
+use CommonSpellBook image
+use Compass image
+use ConjurerHelm image
+use ConjurerSpellBook image
+use CrateBreaking1 animation
+use CrateBreaking2 animation
+use CrossBow image
+use DarkCrateBreaking1 animation
+use DarkCrateBreaking2 animation
+use DeathRayWand image
+use DemonsBreathWand image
+use FanChakram image
+use FireStormWand image
+use ForceWand image
+use GardenCabbage images
+use Gold image
+use GrassTuft1 image
+use GrassTuft2 image
+use InfinitePainWand image
+use LargeBarrelBreaking1 animation
+use LargeBarrelBreaking2 animation
+use LeatherArmor image
+use LeatherBoots image
+use LeatherHelm image
+use LesserFireballWand image
+use Longsword image
+use ManaCrystalCluster images
+use ManaCrystalLarge images
+use ManaCrystalSmall images
+use MayorsScepter image
+use MedievalCloak image
+use MedievalPants image
+use MedievalShirt image
+use MiningPickAxeInGround1 image
+use MiningPickAxeInGround2 image
+use MiningPickAxeOnGround1 image
+use MiningPickAxeOnGround2 image
+use MiningPickAxeOnGround3 image
+use MissileWand image
+use MorningStar image
+use Mushroom1 images
+use Mushroom2 images
+use OblivionHalberd image
+use OblivionHeart image
+use OblivionOrb image
+use OblivionWierdling image
+use OgreAxe image
+use OgreHutCarcass image
+use OgreHutCarcassBig image
+use OrnateHelm image
+use PiledBarrels1Breaking animation
+use PiledBarrels2Breaking animation
+use PiledBarrels3Breaking animation
+use PiledBarrels4Breaking animation
+use Plant1 images
+use Plant2 images
+use Plant3 images
+use Plant4 images
+use Plant5 images
+use PlantBarren1 images
+use PlantBarren2 images
+use PlantBarren3 images
+use PlantFern1 images
+use PlantFern2 images
+use PlantFern3 image
+use PlantFern4 image
+use PlantForest1 images
+use PlantForest2 images
+use PlateArms image
+use PlateLeggings image
+use RedApple image
+use RedPotion image
+use RuinsColumnIndoorRubble01 image
+use RuinsColumnIndoorRubble02 image
+use RuinsColumnIndoorRubble03 image
+use RuinsColumnIndoorRubble04 image
+use RuinsColumnIndoorRubble05 image
+use RuinsColumnIndoorRubble06 image
+use RuinsColumnOutdoorRubble01 image
+use RuinsColumnOutdoorRubble02 image
+use RuinsColumnOutdoorRubble03 image
+use RuinsColumnOutdoorRubble04 image
+use RuinsColumnOutdoorRubble05 image
+use RuinsColumnOutdoorRubble06 image
+use SilverKey images
+use Spectacles image
+use SpellBook image
+use SponsorshipLetter image
+use SteelHelm image
+use SteelShield image
+cut SteelShield image 0 12 30 11 dark 8
+use StreetPants image
+use StreetShirt image
+use SulphorousShowerWand image
+use Sword image
+use WarHammer image
+use WhitePotion image
+use WizardHelm image
+use WizardRobe image
+use WoodenShield image
+use YellowPotion image

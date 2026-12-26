@@ -324,7 +324,8 @@ void startMainMenu(App& app)
         app.audio->music(25);
     }
     app.menus->showMainMenu();
-    showWhatsNew(app); // ((noxcpp) after an update, once: whats_new.hpp)
+    // ((noxcpp) the warning about old game files, then, after an update, What's New once)
+    showPatchWarning(app, [&app] { showWhatsNew(app); });
 }
 
 /// game_showLegal (its music, 0xE "title"), then the main menu.
@@ -842,6 +843,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         // The game's numbers (class stats, spell counts, trap costs...): needed as thing.bin is, so
         // a missing one fails the loading the same way.
         app->gameData = nox::things::loadGameData(gameDir / "gamedata.bin");
+        checkPatched(*app);
         app->bag = std::make_unique<nox::video::VideoBag>(gameDir / "video.bag", gameDir / "video.idx");
         app->sprites = std::make_unique<SpriteCache>(app->renderer, *app->bag);
         app->sprites->setPlaceholders(app->hdPlaceholders);
@@ -865,27 +867,35 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             // --stock-effects, --grid-light, --no-bloom and --no-fps turn them off for this run.
             // (noxcpp) An HD pack an update staged put in place before the pack is opened, and the
             // last update's replaced files removed (updater.hpp).
-            const bool packGiven = !app->imagePack.empty();
+            const bool packGiven = !app->imagePack.empty(), animationsGiven = !app->animationPack.empty();
             {
                 const fs::path exeDir = exeFolder();
-                Updater::beforeStart(exeDir, {exeDir.empty() ? fs::path() : exeDir / "video_hd.nxp", gameDir / "video_hd.nxp"});
-            }
-            if (app->imagePack.empty()) {
-                // The HD image pack (video_hd.nxp): beside noxcore.exe, else in the game folder.
-                const fs::path exeDir = exeFolder();
-                for (const fs::path& p : {exeDir.empty() ? fs::path() : exeDir / "video_hd.nxp", gameDir / "video_hd.nxp"}) {
-                    if (!p.empty() && fs::exists(p)) {
-                        app->imagePack = p;
-                        break;
+                // The HD image pack and the HD animations': beside noxcore.exe, else in the game folder.
+                const auto places = [&](const char* name) {
+                    return std::vector<fs::path>{exeDir.empty() ? fs::path() : exeDir / name, gameDir / name};
+                };
+                const std::pair<fs::path*, std::vector<fs::path>> packs[] = {{&app->imagePack, places("video_hd.nxp")},
+                                                                             {&app->animationPack, places("video_hd_animations.nxp")}};
+                Updater::beforeStart(exeDir, packs[0].second);
+                Updater::beforeStart(exeDir, packs[1].second);
+                for (const auto& [pack, files] : packs) {
+                    const auto there = std::ranges::find_if(files, [](const fs::path& p) { return !p.empty() && fs::exists(p); });
+                    if (pack->empty() && there != files.end()) {
+                        *pack = *there;
                     }
                 }
             }
             SDL_Log("image pack: %s", app->imagePack.empty() ? "none (Use HD Images is greyed)"
                                                               : nox::pathUtf8(app->imagePack).c_str());
+            if (!app->animationPack.empty()) {
+                SDL_Log("animation pack: %s", nox::pathUtf8(app->animationPack).c_str());
+            }
             noteWhatsNewSettings(*app, backend::settingsDirectory(gameDir)); // ((noxcpp) a new install's: whats_new.hpp)
             OptionsWindow::Extras extras = loadExtras(backend::settingsDirectory(gameDir));
             app->whatsNew.seen = extras.whatsNewSeen;
+            app->patchWarning.hidden = extras.patchWarningHidden;
             extras.hdImages = (extras.hdImages || opts.hdImages) && !app->imagePack.empty();
+            extras.hdAnimations = (extras.hdAnimations || opts.hdAnimations) && !app->animationPack.empty();
             if (opts.originalFonts) {
                 extras.originalFonts = *opts.originalFonts;
             }
@@ -894,6 +904,9 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             extras.lighting = opts.gridLight ? extras.kLightGrid : opts.dynamicShadows ? extras.kLightShadows : extras.lighting;
             if (opts.ambientLight && !extras.setAmbient(*opts.ambientLight)) {
                 SDL_Log("--ambient-light %s: a percentage or auto", opts.ambientLight->c_str());
+            }
+            if (opts.shadowDarkness && !extras.setShadowDarkness(*opts.shadowDarkness)) {
+                SDL_Log("--shadow-darkness %s: a percentage", opts.shadowDarkness->c_str());
             }
             if (opts.lightLooks && !extras.looks.set(*opts.lightLooks)) {
                 LightLooks all;
@@ -957,7 +970,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             std::error_code ec;
             app->updatePackaged = !exeDir.empty() && fs::is_regular_file(exeDir / nox::update::kLocationFile, ec);
             if (app->updatePackaged && extras.updateCheck && !app->noUpdateCheck) {
-                app->updater = Updater::start(exeDir, packGiven ? fs::path() : app->imagePack, SDL_GetTicks());
+                app->updater = Updater::start(exeDir, {packGiven ? fs::path() : app->imagePack, animationsGiven ? fs::path() : app->animationPack},
+                                              SDL_GetTicks());
             }
         }
         app->art = std::make_unique<ThingArt>(app->things);
@@ -2034,22 +2048,28 @@ SDL_AppResult menusFrame(App& app, bool shotReady)
         const float h = static_cast<float>(app.camera.viewHeight);
         const float ox = std::floor((w - 640 * scale) / 2);
         const float oy = std::floor((h - 480 * scale) / 2);
-        const std::uint64_t now = SDL_GetTicks();
-        if (app.shellSparkMs == 0 || now - app.shellSparkMs > 1000) {
-            app.shellSparkMs = now;
+        // Emission and physics share a 30 Hz clock. Draw the
+        // fractional movement too, preserving the burst count and trail length.
+        const std::uint64_t phase = SDL_GetTicks() * 30;
+        const std::uint64_t tick = phase / 1000;
+        if (!app.shellSparkTick || tick < app.shellSparkTick || tick - app.shellSparkTick > 30) {
+            app.shellSparkTick = tick;
         }
         // Stepped 30 times a second; a press since the last step counts (shellPressed).
-        for (; now - app.shellSparkMs >= 33; app.shellSparkMs += 1000 / 30) {
+        for (; app.shellSparkTick < tick; ++app.shellSparkTick) {
             const SDL_FPoint m = mousePos(app);
             SDL_MouseButtonFlags buttons = SDL_GetMouseState(nullptr, nullptr);
             const bool down = app.shellPressed || (buttons & SDL_BUTTON_LMASK) != 0;
             app.shellPressed = false;
+            if (app.menus && app.menus->characterChosen()) {
+                continue; // (none any more, nor ShellMouseBoom; those flying burn out)
+            }
             const SDL_Point at{static_cast<int>(std::floor((m.x - ox) / scale)),
                                static_cast<int>(std::floor((m.y - oy) / scale))};
             app.shellSparks->shellPointer(at, down, [&app] { uiSound(app, 0x39C); }); // ShellMouseBoom
         }
-        app.shellSparks->draw(app.renderer, static_cast<std::uint32_t>(now * 30 / 1000), scale, ox, oy, 640,
-                               480, app.renderGlow);
+        app.shellSparks->draw(app.renderer, static_cast<std::uint32_t>(tick), scale, ox, oy, 640,
+                               480, app.renderGlow, static_cast<float>(phase % 1000) / 1000.0f);
     }
     if (app.options && app.options->isOpen()) {
         app.tooltip = app.options->tooltip(); // noxsdl's switches say what they do
@@ -2185,6 +2205,26 @@ void updateGameWindows(App& app)
         }
         app.gameWasOver = game.over;
         app.rankBoard->update(game.over, quest, app.online);
+        // A quest opens it as it starts and, if it isn't up, as its exit's countdown does. (noxcpp: not a
+        // mode's quest, which has screens of its own.)
+        if ((app.questBoards.changed(game.questBoards) | (app.countdownBoards.changed(game.countdownBoards) && !app.rankBoard->shown())) &&
+            !playingMode(app)) {
+            app.rankBoard->open(quest, app.online);
+        }
+    }
+    const auto& told = app.live->client().world();
+    if (app.optionsChanges.changed(told.game().optionsChanges)) {
+        centredMessage(app, gameString(app, "cdecode.c:OptionsChanged"));
+    }
+    if (app.deaths.changed(told.self().deaths)) {
+        // We died: the amount box answered with what it says, what's dragged put back.
+        if (app.tradeScreens) {
+            app.tradeScreens->confirmAmount();
+        }
+        if (app.inventory) {
+            app.inventory->cancelDrag();
+        }
+        app.barDrag.reset();
     }
     if (app.mapVote) {
         app.mapVote->update(app.live->client().mapVote(), SDL_GetTicks());
@@ -2769,7 +2809,7 @@ void drawGameHud(App& app)
         drawGameOverBanner(app); // (under the windows, the scoreboard among them)
     }
     if (app.rankBoard && app.renderGui) {
-        app.rankBoard->draw(app.renderer, client.world(), client.netCode(), app.camera.viewWidth,
+        app.rankBoard->draw(app.renderer, client.world(), client.netCode(), gameFrame(app), app.camera.viewWidth,
                              app.camera.viewHeight);
     }
     if (app.mapVote && app.renderGui) {
@@ -3145,6 +3185,9 @@ SDL_AppResult SDL_AppIterate(void* appstate)
             extra = liveSprites(*app, markers, healthBars);
             app->effects->setView(app->camera);
             app->effects->setGameData(&app->gameData, gameFlags(*app));
+            const SDL_FPoint pointer = mousePos(*app);
+            app->effects->setAim(client.netCode(), {app->camera.left() + pointer.x / app->camera.zoom,
+                                                    app->camera.top() + pointer.y / app->camera.zoom});
             app->effects->update(app->interpolator.gameTime(), app->anchors, app->sprites.get());
             // The game we host paused (a solo game's: the level-up's 5 s): the level-up's orb rain
             // falls on as the game draws (paused_draw.hpp).

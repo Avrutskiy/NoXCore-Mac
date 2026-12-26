@@ -335,9 +335,12 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
             opts.otherUnits = v == "ahead" ? 2 : v == "newest" ? 1 : 0;
         } else if (a == "--no-audio") {
             opts.noAudio = true; // the game's -noaudio
-        } else if (a == "--audio-capture" || a == "--light-looks" || a == "--ambient-light") { // (one branch: as below)
-            // The WAV file what's played is recorded to; dynamic shadows' extra looks (LightLooks); 20-100 percent, or auto.
-            (a == "--light-looks" ? opts.lightLooks.emplace() : a == "--ambient-light" ? opts.ambientLight.emplace() : opts.audioCapture) = next();
+        } else if (a == "--audio-capture" || a == "--light-looks" || a == "--ambient-light" || a == "--shadow-darkness") { // (one branch: as below)
+            // The WAV file what's played is recorded to; dynamic shadows' extra looks (LightLooks); 20-100 percent, or auto; 0-100.
+            (a == "--light-looks"       ? opts.lightLooks.emplace()
+             : a == "--ambient-light"   ? opts.ambientLight.emplace()
+             : a == "--shadow-darkness" ? opts.shadowDarkness.emplace()
+                                        : opts.audioCapture) = next();
         } else if (a == "--audio-log") {
             opts.audioLog = true;
         } else if (a == "--grid-light" || a == "--dynamic-shadows") {
@@ -402,14 +405,16 @@ StartOptions parseCommandLine(App& app, int argc, char* argv[])
             app.view3d.setLook(yaw, std::strtof(next(), nullptr));
         } else if (a == "--drop-equipped") {
             app.dropEquipped = true;
-        } else if (a == "--image-pack" || a == "--shadow-masks") {
-            // The HD image pack, or dynamic shadows' masks, to use instead of the one found.
-            (a == "--image-pack" ? app.imagePack : app.shadowSetup.only.emplace_back()) = next();
-        } else if (a == "--hd-images" || a == "--original-fonts" || a == "--no-original-fonts") {
-            // Use HD Images on for this run; Original Style Fonts on or off for this run. (One branch:
+        } else if (a == "--image-pack" || a == "--animation-pack" || a == "--shadow-masks") {
+            // The HD image pack, the HD animations', or dynamic shadows' masks, to use instead of the one found.
+            (a == "--image-pack" ? app.imagePack : a == "--animation-pack" ? app.animationPack : app.shadowSetup.only.emplace_back()) = next();
+        } else if (a == "--hd-images" || a == "--hd-animations" || a == "--original-fonts" || a == "--no-original-fonts") {
+            // Use HD Images or Use HD Animations on for this run; Original Style Fonts on or off for this run. (One branch:
             // the chain is as deep as the compiler takes.)
             if (a == "--hd-images") {
                 opts.hdImages = true;
+            } else if (a == "--hd-animations") {
+                opts.hdAnimations = true;
             } else {
                 opts.originalFonts = a == "--original-fonts";
             }

@@ -1671,6 +1671,9 @@ label = 웨이포인트 도구
 help = 각 폴리곤을 주변광으로 채웁니다(어두운 폴리곤일수록 불투명).
 label = 폴리곤 주변광 미리보기
 
+[editor.cmd.view.animate_creatures]
+label = 생물 애니메이션
+
 [editor.cmd.view.edges]
 label = 바닥 경계
 
@@ -1755,6 +1758,9 @@ label = 특수 벽 색칠
 
 [editor.cmd.view.triggers]
 label = 트리거와 발판 상자
+
+[editor.cmd.view.unseen]
+label = 보이지 않는 오브젝트
 
 [editor.cmd.view.walls]
 label = 벽
@@ -2213,6 +2219,8 @@ reset_all = 모두 초기화
 shortcut = 단축키
 
 [editor.layers]
+animate_creatures = 생물 애니메이션
+animate_creatures_help = 생물과 NPC가 대기 애니메이션을 재생합니다. 끄면 가만히 서 있습니다.
 edges = 바닥 경계
 edges_help = 타일 위에 섞어 그린 경계.
 extents3d = 3D 충돌 범위
@@ -2266,6 +2274,8 @@ special_walls = 특수 벽 색칠
 special_walls_help = 그려진 맵 위에 비밀 벽은 파랑, 파괴 가능한 벽은 빨강, 창문은 청록으로 표시.
 triggers = 트리거와 발판 상자
 triggers_help = 트리거와 압력판의 영역(크기대로, 45도 회전)을 그 색상으로 표시.
+unseen = 보이지 않는 오브젝트
+unseen_help = 플레이어 시작 지점, 출구, 소리처럼 게임이 그리지 않는 것을 그림이나 아이콘으로 표시합니다.
 view_help = 간단히 보기는 그래픽 대신 단순한 도형으로 그립니다. 바닥과 바닥 경계는 단색으로, 벽은 놓인 방향의 선으로(비밀 벽 파랑, 파괴 가능한 벽 빨강, 창문 청록), 오브젝트는 이름이 붙은 원으로 표시합니다.
 view_normal = 보기: 일반
 view_simple = 보기: 간단히
@@ -5815,6 +5825,7 @@ language = 언어
 language_restart = 다시 시작하면 적용됩니다
 mouse_speed = 마우스 x{speed}
 mouse_speed_3d = 3D 마우스 x{speed}
+shadow_darkness = 그림자 {percent}%
 text_size = 글자 x{size}
 
 [options.display]
@@ -5846,6 +5857,7 @@ bounced_light = 반사광
 colour_blind = 색각 이상 색상
 exact_maths = 원작 계산 그대로
 frame_rate = 프레임 레이트
+hd_animations = HD 애니메이션 사용
 hd_images = HD 이미지 사용
 hd_spell_fx = HD 효과
 kill_feed = 킬 피드
@@ -5878,6 +5890,7 @@ display_fullscreen_windowed = 전체 화면 창 모드: 화면 크기의 테두�
 display_windowed = 창 모드: 옮기고 크기를 바꿀 수 있는 창.
 exact_maths = 게임의 계산을 원작 게임과 똑같이 반올림합니다.\n끄면 갑옷 적용 후 피해, 물약 회복량, 운반량, 경험치,\n마모가 가끔 1씩 다를 수 있고, 이동, 발사체 궤적,\n시야 경계가 아주 약간 다를 수 있습니다.\n+ 원작의 동작을 정확히 원하는 캠페인 및 맵 스크립트\n  플레이어를 위한 옵션입니다.\n직접 호스팅하는 게임과 솔로 또는 캠페인 플레이에 적용되며, 참가하는 게임에는 적용되지 않습니다.\n다음 게임부터 적용됩니다.
 frame_rate = 오른쪽 위에 프레임 레이트와 프레임 시간을 표시합니다\n(움직임 보정 사용 시 그 지연 시간도).
+hd_animations = HD 애니메이션 팩(video_hd_animations.nxp)의 캐릭터를 사용합니다.\nHD 이미지를 켜지 않아도 됩니다.\n- 팩이 없으면 비활성화됩니다.
 hd_images = HD 이미지 팩(video_hd.nxp)에 있는 이미지를 사용합니다.\n- 팩이 없으면 비활성화됩니다.
 hd_spell_fx = 원작의 스프라이트 대신 새로 그린 주문 효과:\n독구름은 부드럽게 피어오르는 구름으로, 역장은\n유리 장벽으로, 화면 해상도에 맞춰 매끄럽게 그립니다.\n물은 원작의 탁한 물 위로 움직이는 수면으로 그리며,\n무언가 지나가면 물결이, 떨어지면 물보라가 입니다.\n+ 어떤 확대 배율에서도 세밀한 주문 효과와 물.\n- 끄면: 원작의 스프라이트와 물.\n불꽃, 광선, 빛은 부드러운 주문 효과(일반 탭)에 있습니다.
 interface_size = 게임의 HUD와 창(막대, 인벤토리, 책, 상점, 대화)을\n원작의 가장 작은 화면이 창에 들어가는 만큼 크게 합니다.\n잘리는 것은 없습니다.\n메뉴는 이미 창을 가득 채웁니다.
@@ -5894,6 +5907,7 @@ original_fonts = 게임 텍스트를 Nox 스타일 글꼴로 표시합니다: �
 record_games = 플레이하는 모든 게임(싱글, 호스트, 참가)을 리플레이로\n녹화하여 멀티플레이 > 리플레이에서 다시 볼 수 있습니다.\nreplays 폴더에 최근 20개가 보관됩니다. 영구 보관하려면\n그곳에서 보관을 누르세요(게임 중에는 F8).\n리플레이에는 게임이 보낸 내용이 채팅까지 담깁니다.
 relief = 생물, 물건, 벽, 바닥을 각 빛이 있는 쪽에서\n픽셀 단위로 비춥니다.\n- 동적 그림자가 아니면 비활성화됩니다.
 richer_light = 불꽃은 따뜻하게, 그늘은 차갑게 보이고, 강한 빛은 원래\n그림보다 밝아지며, 물건과 벽이 바닥에 닿는 곳에\n부드러운 그늘이 생깁니다.\n- 동적 그림자가 아니면 비활성화됩니다.
+shadow_darkness = 동적 그림자의 어두운 정도: 없음부터 거의 검은색까지.\n어둡게 하면: 그림자 속 사람과 물건이 잘 보이지 않습니다.\n- 동적 그림자가 아니면 비활성화됩니다.
 smooth_fx = 불꽃, 광선, 빛, 선, 점을 화면 해상도에 맞춰\n매끄럽게 그리고, 연기 폭발은 부드러운 먼지로 그립니다.\n+ 더 깔끔한 불꽃, 광선, 빛.\n- 끄면: 원작의 픽셀 모양.\n독구름과 역장은 HD 효과에 있습니다\n(기타 탭).
 smoothing = 서버의 초당 30회 업데이트 사이의 움직임을 그리는 방식.\n끔: 서버의 초당 30단계 그대로, 내 프레임 레이트로 그림.\n부드러운 이동: 각 단계를 업데이트 사이의 프레임에 나눠 그림.\n부드러운 네트워크: 업데이트 사이의 모든 것을 그림(지연 추가).\n서버에 맞춤: 서버 업데이트를 따름. 솔로 플레이에서는 보통 60 FPS.
 smoothing_match_server = 서버에 맞춤: 싱글 플레이에서는 보통 60 FPS 고정.\n보간 없음. 서버 업데이트가 도착할 때 그리며,\n추가 이동 업데이트(초당 30-120회)도 포함합니다.\n메뉴는 보통 프레임 레이트를 씁니다.
@@ -5951,6 +5965,11 @@ taunt = (도발)
 thanks = 고마워!
 title = 빠른 채팅
 wait = 기다려!
+
+[patch_warning]
+hide = 다시 표시 안 함
+text = Nox 파일에 마지막 공식 패치 1.2b의 일부가 없습니다.\n\n게임은 대부분 작동하지만 일부가 없거나 잘못될 수 있으며, 퀘스트에는 패치가 필요합니다.\n\n공식 1.2b 패치를 설치하거나 GOG 또는 Origin 버전을 사용하세요.
+title = 오래된 Nox 파일
 
 [replay]
 chat_hidden = 채팅 숨김
@@ -6045,6 +6064,9 @@ working_game = 동적 그림자로 바꿔 그릴 수 있도록 게임의 그림�
 working_hd = 동적 그림자로 바꿔 그릴 수 있도록 HD 이미지 팩의 그림에 그려진 그림자를 찾는 중입니다.\n\n1분 정도 걸릴 수 있습니다. {percent}% 완료.
 
 [update]
+animations = 새 HD 애니메이션이 있습니다: {new} ({size} MB).\n\n지금 다운로드하시겠습니까? 다음 시작부터 사용됩니다.
+animations_failed = HD 애니메이션을 다운로드하지 못했습니다: {why}\n\n지금 있는 애니메이션은 그대로 둡니다.
+animations_ready = 새 HD 애니메이션이 준비되었습니다. 다음 시작부터 사용됩니다.\n\n지금 다시 시작하시겠습니까?
 checking = 업데이트 확인 중
 download = 다운로드
 downloading = {name} 다운로드 중:\n{total} MB 중 {done} MB ({percent}%)
@@ -6062,6 +6084,7 @@ restarting = 업데이트했습니다. NoX Core가 다시 시작됩니다...
 skip = 건너뛰기
 stopping = 멈추는 중...
 title = 업데이트
+title_animations = HD 애니메이션
 title_available = 업데이트 있음
 title_hd = HD 이미지
 unpacking = {name} 압축 푸는 중: {done} MB

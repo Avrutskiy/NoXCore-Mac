@@ -28,6 +28,7 @@
 #include "camera.hpp"
 #include "hd_water.hpp"
 #include "lighting.hpp"
+#include "player_art.hpp"
 #include "point_grid.hpp"
 #include "water_base.hpp"
 #include "water_ripples.hpp"
@@ -46,6 +47,7 @@
 #include "noxcore/map/sections.hpp"
 #include "noxcore/things/modifier.hpp"
 #include "noxcore/things/thing_db.hpp"
+#include "noxcore/video/tile_edges.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -54,6 +56,7 @@
 #include <functional>
 #include <limits>
 #include <map>
+#include <memory>
 #include <optional>
 #include <random>
 #include <set>
@@ -72,11 +75,15 @@ public:
         All,          ///< everything the map places (the offline viewer)
         ClientLoaded, ///< what the vanilla client loads itself (CLIENT_PERSIST or IMMOBILE types)
         None,
-        /// The map editor's: everything, NPCs and maidens drawn from their records as the game
-        /// will draw them (their colours, an NPC's worn things: recordLook), and the items' colours
-        /// from every xfer that names modifiers.
+        /// The map editor's: everything, creatures facing the way their records say, NPCs and maidens
+        /// drawn from them as the game will draw them (their colours, an NPC's worn things:
+        /// recordLook), and the items' colours from every xfer that names modifiers.
         Editor,
     };
+
+    /// ObjectSet::Editor: stands the creatures near the view as they are at setTime's time, their
+    /// idle animations playing, or with `animate` false still at its start. Before sortScene.
+    void poseCreatures(const Camera& camera, bool animate);
 
     /// `modifiers` colours the map's weapons and armour by the modifiers their xfer names.
     MapView(const nox::map::MapFile& map, const nox::things::ThingDb& things, ThingArt& art,
@@ -189,11 +196,9 @@ public:
         std::uint8_t alpha = 255;
         bool source = false; ///< a light source; else an occluder
     };
-    /// The map editor's: each frame's images all made before the first of them is drawn (floor
-    /// and scene apart), so the new ones go up to the GPU a page's shelf at a time instead of in an
-    /// upload between draws each (thousands of them the first time a big map is seen whole).
-    /// Off (the game's): drawn as they're made.
-    void setBatchImages(bool on) { batchImages_ = on; }
+    /// ObjectSet::Editor: whether the editor-only things (EDIT_VISIBLE: player starts, exits' markers)
+    /// are drawn, with the picture the game's data has for them. The game never draws them.
+    void setEditorMarkers(bool on) { editorMarkers_ = on; }
     /// The map editor's: below this zoom (screen pixels a world unit) drawFloor draws the original
     /// tiles even with the image pack, whose upscaled tiles' composites would each be shrunk to a
     /// few pixels (zoomed out over a big map, thousands of them, past the texture budget). 0: never.
@@ -332,6 +337,8 @@ public:
     void setStatics(const std::map<std::uint16_t, nox::client::StaticObjectState>& statics, const nox::client::ChangeLog& changed);
     /// Those of them with an enchantment on, by extent: the few to draw one round.
     const std::set<std::uint16_t>& enchantedStatics() const { return enchantedStatics_; }
+    /// The extents of the map's objects marked with the blinking star (kShinyStatus).
+    const std::set<std::uint16_t>& shinyStatics() const { return shinyStatics_; }
     /// A quest (game flag 0x1000): DoorDraw draws a locked door's lock over it.
     void setQuestLocks(bool on) { questLocks_ = on; }
     /// A solo game (game flag 0x800): the invulnerable don't blink (statusLight).
@@ -360,6 +367,7 @@ public:
         const TypeArt* art = nullptr;
         float sortKey = 0;
         bool enabled = true;
+        bool drawn = true; ///< false: its record hides it (neverSeen)
     };
     std::optional<StaticLook> staticLook(std::uint32_t extent) const
     {
@@ -368,7 +376,7 @@ public:
             return std::nullopt;
         }
         const Object& o = objects_[it->second];
-        return StaticLook{o.x, o.y, o.typeId, o.art, sortKey(*o.art, o.y, o.plate.has_value()), o.enabled};
+        return StaticLook{o.x, o.y, o.typeId, o.art, sortKey(*o.art, o.y, o.plate.has_value()), o.enabled, it->second < drawnObjects_};
     }
     /// Where one of the map's own objects is, by extent (a ray's end on an obelisk: net code bit
     /// 15, Cli_GetStaticDrawableByNetCode).
@@ -532,6 +540,7 @@ public:
         float depth = 0;          ///< hoverDepth: bigger is further forward
         const TypeArt* art = nullptr;
         std::uint32_t xStatus = 0; ///< the map's, then the server's (MSG_REPORT_X_STATUS): 4 or 8 an opened chest
+        bool enabled = true;       ///< off (a button used up): under the mouse all the same, but no Use hand
     };
     /// With `sight`, only those its drawable sight test sees (as the hover tests each).
     std::optional<Useable> useableAt(float cx, float cy, const SightMap* sight = nullptr) const;
@@ -641,8 +650,8 @@ private:
         std::uint32_t extent = 0; ///< map-unique number; the server's net code for it
         const TypeArt* art = nullptr;
         std::optional<SpriteCache::Materials> colours; ///< weapons and armour (and, ObjectSet::Editor, maidens)
-        /// ObjectSet::Editor's NPCs: NewPlayer's layers in its colours (lookLayers), drawn in its
-        /// image's place; empty for everything else.
+        /// ObjectSet::Editor's creatures: an NPC's NewPlayer layers in its colours, a creature's one
+        /// image (lookLayers; poseCreatures), drawn in its image's place; empty for everything else.
         std::vector<std::pair<nox::things::ImageRef, std::optional<SpriteCache::Materials>>> layers;
         std::optional<std::uint8_t> doorAngle;         ///< doors: 0-31 (DoorXfer, then MSG_DOOR_ANGLE)
         std::uint8_t lock = 0;                         ///< doors: DoorXfer's lock (1 silver key)
@@ -728,6 +737,18 @@ private:
     /// setObjects').
     void loadObjects(const nox::map::MapFile& map);
 
+    /// ObjectSet::Editor's creatures: what poseCreatures stands them by.
+    struct Creature {
+        std::size_t object = 0;     ///< in objects_
+        std::uint8_t direction = 7; ///< AnimDir (recordFacing)
+        RecordLook look;
+        std::int64_t posedAt = 0;   ///< the game frame its layers are of (poseCreatures)
+    };
+    /// Its images standing (idle) at game frame `time`.
+    std::vector<std::pair<nox::things::ImageRef, std::optional<SpriteCache::Materials>>> standing(const TypeArt& art, const Creature& c,
+                                                                                                 double time) const;
+    std::vector<Creature> creatures_;
+
     const nox::things::ThingDb& things_;
     ThingArt* art_ = nullptr;
     const nox::things::ModifierDb* modifiers_ = nullptr;
@@ -765,6 +786,7 @@ private:
     std::set<std::uint16_t> windows_;
     DoorWalls doorWalls_; ///< (loadObjects)
     std::vector<Object> objects_;
+    std::size_t drawnObjects_ = 0; ///< how many of objects_ are ever drawn: the rest, at its end, never are (neverSeen)
     std::map<std::uint32_t, std::size_t> objectIndex_; ///< objects_ by extent
     std::vector<Door> doors_; ///< the doors among objects_, as they stand (listDoors)
     /// doors_ made again from objects_ (at load, and when setDoorAngles turns one).
@@ -786,6 +808,7 @@ private:
     };
     LogSeen staticsSeen_;
     std::set<std::uint16_t> enchantedStatics_;
+    std::set<std::uint16_t> shinyStatics_;
     LogSeen doorAnglesSeen_;
     /// Whether to apply all of a log's map (another log, or the objects made again), then noted as seen.
     static bool applyAll(LogSeen& seen, const nox::client::ChangeLog& log);
@@ -793,7 +816,7 @@ private:
     std::vector<std::size_t> useableObjects_;
     std::unordered_map<std::uint32_t, std::size_t> lightByExtent_;
     std::unordered_map<std::uint32_t, std::vector<std::size_t>> soundsByExtent_;
-    /// objects_, shadowObjects_, lights_ and sounds_ by where they stand (point_grid.hpp; their
+    /// objects_ (those ever drawn), shadowObjects_, lights_ and sounds_ by where they stand (point_grid.hpp; their
     /// places never change after the load): the per-frame draws, the sight's blockers, the
     /// frame's lights and the sounds heard visit only those near.
     PointGrid objectGrid_;
@@ -819,13 +842,11 @@ private:
     mutable PolygonAmbient ambient_;
     mutable SeenWalls seenWalls_; ///< walls reached by the sight or drawn on screen so far (by wallKey)
     bool collectBloom_ = false;
-    bool batchImages_ = false; ///< setBatchImages
+    bool editorMarkers_ = true; ///< setEditorMarkers
     float sdFloorBelow_ = 0;   ///< setSdFloorBelow
     double floorMakeBudgetMs_ = 0; ///< setFloorMakeBudget
-    /// batchImages_: the images made and the view at the last drawScene's end (its next makes
-    /// them first only if either has changed).
-    mutable std::size_t preparedMade_ = ~std::size_t{0};
-    mutable std::array<float, 4> preparedView_{};
+    mutable std::size_t sceneMade_ = ~std::size_t{0}; ///< the images made when the last drawScene began (imagesComing)
+    mutable std::array<float, 4> sceneView_{};        ///< and its view
     bool questLocks_ = false;
     bool soloGame_ = false; ///< setSoloGame
     /// A quest door's lock images: silver SW and SE, then gold SW and SE (null: not in thing.bin).
@@ -857,9 +878,12 @@ private:
     mutable std::vector<const nox::map::Wall*> frontWalls_;
     /// sortScene made the lists for the next drawScene (which clears it).
     mutable bool sceneSorted_ = false;
-    /// drawFloor drew the sorted scene's floor decals into the floor (drawScene leaves them out).
+    /// drawFloor drew the sorted scene's floor decals into the floor (drawScene leaves out all but decalStands' ones).
     mutable bool decalsInFloor_ = false;
-    /// The sorted scene's floor decals drawn on `camera` (drawFloor's target's), unlit: the floor's
+    /// Whether a floor decal throws a shadow of its own (a plant, dynamic shadows on): lit with the floor it would be in
+    /// it, so drawScene draws it, lit as what stands is.
+    bool decalStands(const SceneItem& item, SpriteCache& sprites) const;
+    /// The sorted scene's other floor decals drawn on `camera` (drawFloor's target's), unlit: the floor's
     /// light goes over them after.
     void drawFloorDecals(SDL_Renderer* renderer, const Camera& camera, SpriteCache& sprites) const;
     class SceneLight; ///< the light on what the scene draws, and where each is looked at for it (map_view.cpp)
@@ -867,12 +891,19 @@ private:
     /// (of none: unlit); `inFloor`, drawn into the floor's target (no bloom: it's under everything).
     void drawSceneThing(SDL_Renderer* renderer, const Camera& camera, SpriteCache& sprites, const SceneItem& item,
                         SceneLight& light, bool inFloor) const;
-    /// A map object's image made (batchImages_: made before any is drawn), nothing drawn.
+    /// Whether new images are likely in this frame: the view jumped, or the last frame or this one
+    /// made some (they come in runs: a room walked into, a teleport, the first look over a big map).
+    /// Then every image is made before the first is drawn, so the new ones go up to the GPU
+    /// together instead of in an upload between draws each; otherwise the scene isn't gone over twice.
+    bool imagesComing(const Camera& camera, const SpriteCache& sprites) const;
+    /// A map object's image made (imagesComing: made before any is drawn), nothing drawn.
     void prepareSceneObject(const Object& o, SpriteCache& sprites) const;
     // drawTiles' lists, likewise.
     mutable std::vector<std::pair<const Tile*, const Sprite*>> deferredTiles_;
     mutable std::vector<const Tile*> missedTiles_;
     mutable std::vector<const Tile*> soonTiles_;
+    /// The HD floor's edge masks as blend weights, made once a map (shared with the builds on the workers).
+    std::shared_ptr<nox::video::EdgeWeightsCache> edgeWeights_ = std::make_shared<nox::video::EdgeWeightsCache>();
     mutable std::vector<std::uint32_t> drawnMarkers_; ///< drawScene's obelisks drawn (drawnMarkers)
     /// How far the map's objects' images drawn so far reach from their positions, at most (world
     /// units): drawScene looks that far (and a margin) past the view for them.

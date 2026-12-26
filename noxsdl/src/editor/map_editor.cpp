@@ -171,15 +171,21 @@ void MapEditor::gameDataChanged()
     }
 }
 
+void MapEditor::forgetThumbs(std::string_view prefix)
+{
+    std::erase_if(thumbs_, [&](const auto& thumb) {
+        if (!thumb.first.starts_with(prefix)) return false;
+        if (thumb.second) {
+            editor::panelTextureForget(thumb.second);
+            SDL_DestroyTexture(thumb.second);
+        }
+        return true;
+    });
+}
+
 void MapEditor::forgetGameData()
 {
-    for (auto& [key, t] : thumbs_) {
-        if (t) {
-            editor::panelTextureForget(t);
-            SDL_DestroyTexture(t);
-        }
-    }
-    thumbs_.clear();
+    forgetThumbs("");
     floorColours_.clear();
     typeExtents_.clear();
     // The map as drawn, which points into the types' art: made again from the document before its next draw.
@@ -1172,6 +1178,8 @@ void MapEditor::registerCommands()
     layerCmd("view.labelScriptNames", NOX_TRC("editor.cmd.view.label_script_names.label", "Labels: Script Names"), "", &editor::Layers::labelScriptNames, false);
     layerCmd("view.labelExtents", NOX_TRC("editor.cmd.view.label_extents.label", "Labels: Extents"), "", &editor::Layers::labelExtents, false);
     layerCmd("view.facing", NOX_TRC("editor.cmd.view.facing.label", "Facing Arrows"), "", &editor::Layers::facing, false);
+    layerCmd("view.animateCreatures", NOX_TRC("editor.cmd.view.animate_creatures.label", "Animate Creatures"), "", &editor::Layers::animateCreatures, false);
+    layerCmd("view.unseen", NOX_TRC("editor.cmd.view.unseen.label", "Invisible Things"), "", &editor::Layers::unseen, false);
     layerCmd("view.markDisabled", NOX_TRC("editor.cmd.view.mark_disabled.label", "Mark Disabled Objects"), "", &editor::Layers::markDisabled, false);
     add("view.simple", NOX_TRC("editor.cmd.view.simple.label", "Simple View"), "View", "Ctrl+Shift+F", NOX_TRC("editor.cmd.view.simple.help", "Switches between the map's art and flat shapes."),
         [this] { settings_.layers.view = settings_.layers.view ? 0 : 1; }, {}, [this] { return settings_.layers.view == 1; });

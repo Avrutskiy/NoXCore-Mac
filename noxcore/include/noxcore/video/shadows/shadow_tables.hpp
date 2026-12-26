@@ -13,6 +13,8 @@
 //   speckled THING ANIMATION         use it, but the thing's own cloth or stone has the colour all through it
 //   whole THING ANIMATION            besides the line that uses it: every patch of its colour is the shadow's, not
 //                                    only what falls to the left (a chair, a rack: seen through below)
+//   outlined THING ANIMATION         in new art: the figure has black round it, or of its own, as dark as the shadow;
+//                                    what's close to the rest of the figure stays
 //   skip FIRST LAST                  leave these images alone, whatever they're of
 //   like THING OTHER                 the shadows of OTHER's same frames: a recolour whose own body has the
 //                                    shadow's colour
@@ -20,8 +22,11 @@
 //   cut IMAGE X Y W H                these are the shadow's
 //   keep/cut THING ANIMATION X Y W H   the same in every frame: a box in the first one, moved as they're drawn
 // The last two may end in a colour, R G B, or in dark N (no channel over N): only the box's pixels like that.
+//   trim IMAGE left|right|top AT:STAYS AT:STAYS ...   its side is cut along a smooth line (reshape.hpp)
+//   foot IMAGE DEPTH DARK            the dark ground between the grass at its lower edge goes (reshape.hpp)
 #pragma once
 
+#include "noxcore/video/shadows/reshape.hpp"
 #include "noxcore/video/shadows/shadow_mask.hpp"
 
 #include <cstdint>
@@ -48,11 +53,19 @@ struct Touch {
     int dark = 255; ///< the brightest a channel may be
 };
 
+/// What reshape.hpp does to a picture.
+struct Shape {
+    std::vector<Trim> trims;
+    std::optional<Foot> foot;
+};
+
 struct Tables {
     /// By thing and animation.
     std::map<std::pair<std::string, std::string>, Row> rows;
     std::map<std::int32_t, std::vector<Touch>> touches; ///< by image
+    std::map<std::int32_t, Shape> shapes;                 ///< by image
     std::set<std::pair<std::string, std::string>> wholes;     ///< by thing and animation
+    std::set<std::pair<std::string, std::string>> outlined;   ///< by thing and animation
     std::vector<std::pair<std::int32_t, std::int32_t>> alone; ///< first and last of runs of images left alone
     std::map<std::pair<std::string, std::string>, std::vector<Touch>> everyFrame; ///< by thing and animation
 

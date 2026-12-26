@@ -39,7 +39,8 @@ void chooseCursor(App& app, bool inGame)
     namespace oc = nox::things::ObjectClass;
     // The Escape menu, and the windows it opens over the game (Options, the key bindings): the
     // still pointer anywhere (cursorUpdate: a modal window up sets cursor 0).
-    if (menuWindowUp(app)) {
+    // The message of the day and the lag window have all the input too.
+    if (menuWindowUp(app) || (app.motdWindow && app.motdWindow->isOpen()) || (app.discon && app.discon->windowShown())) {
         app.cursorType = CursorType::Select;
         return;
     }
@@ -53,6 +54,17 @@ void chooseCursor(App& app, bool inGame)
     const bool wide = app.cinematics && app.cinematics->wideScreen();
     app.cursorType = wide ? CursorType::Select : CursorType::Move;
     const auto& client = app.live->client();
+    if (app.serverOptions || app.questWindows) {
+        // Over the hosting window, or a quest's: the arrow, as over any window.
+        const SDL_FPoint m = mousePos(app);
+        const int w = app.camera.viewWidth;
+        const int h = app.camera.viewHeight;
+        if ((app.serverOptions && app.serverOptions->contains(m.x, m.y, w, h)) ||
+            (app.questWindows && app.questWindows->contains(m.x, m.y, w, h))) {
+            app.cursorType = CursorType::Select;
+            return;
+        }
+    }
     if (app.inventory && inGame) {
         // Identify mode's hand over the tray, the magnifier and a shop's stock, its no-hand elsewhere.
         const SDL_FPoint m = mousePos(app);
@@ -140,7 +152,7 @@ std::optional<CursorType> handCursor(App& app, std::optional<std::uint16_t> draw
     situation.dragging = app.inventory && app.inventory->dragging();
     pick::Target target;
     if (useable) {
-        // A useable map object (enabled: useableAt takes no other), with its xStatus: a chest or
+        // A useable map object, on or off (off gets no Use hand), with its xStatus: a chest or
         // sack opened (4, then 8) gets no Use hand.
         const TypeArt* a = useable->art;
         if (!a) {
@@ -149,6 +161,7 @@ std::optional<CursorType> handCursor(App& app, std::optional<std::uint16_t> draw
         target.classes = a->classes;
         target.subclasses = a->subclasses;
         target.xStatus = useable->xStatus;
+        target.enabled = useable->enabled;
         target.dist2 = dist2(useable->x, useable->y);
     } else {
         const auto* d = client.world().drawable(*drawable);

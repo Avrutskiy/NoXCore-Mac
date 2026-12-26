@@ -363,6 +363,8 @@ std::vector<Console::Command> consoleCommands(App& app)
                    }},
                   {"mmx", 3, "", [&con](const Args&) { con.print("no MMX: not used here", Yellow); }},
                   {"seq", 0x13, "", notYet("show seq")}}});
+    // Left out for now: it can be abused (VD-94). Our servers still take the
+    // original client's.
     c.push_back({"sysop", 7, "", notYet("sysop")});
     c.push_back({"telnet", 1, "", {}, {{"on", 1, "", hostOnly}, {"off", 1, "", hostOnly}}});
     c.push_back({"unset", 3, "", {},
@@ -616,9 +618,19 @@ std::vector<Console::Command> consoleCommands(App& app)
                  con.print("no image pack (video_hd.nxp beside noxcore.exe or in the game folder, or --image-pack)", Grey);
                  return;
              }
-             const bool on = onOff(a, app.sprites && app.sprites->usingPack());
+             const bool on = onOff(a, app.sprites && app.sprites->usingPack(app.imagePack));
              extras([on](OptionsWindow::Extras& e) { e.hdImages = on; });
-             con.print(std::string("hdimages ") + (app.sprites && app.sprites->usingPack() ? "on" : "off"), Yellow);
+             con.print(std::string("hdimages ") + (app.sprites && app.sprites->usingPack(app.imagePack) ? "on" : "off"), Yellow);
+         }},
+        {"hdanimations", Console::kNoxsdl, "[on|off]: characters from the HD animation pack (Options' Use HD Animations, --hd-animations)",
+         [&app, &con, onOff, extras](const Args& a) {
+             if (app.animationPack.empty()) {
+                 con.print("no animation pack (video_hd_animations.nxp beside noxcore.exe or in the game folder, or --animation-pack)", Grey);
+                 return;
+             }
+             const bool on = onOff(a, app.sprites && app.sprites->usingPack(app.animationPack));
+             extras([on](OptionsWindow::Extras& e) { e.hdAnimations = on; });
+             con.print(std::string("hdanimations ") + (app.sprites && app.sprites->usingPack(app.animationPack) ? "on" : "off"), Yellow);
          }},
         {"originalfonts", Console::kNoxsdl, "[on|off]: the game's text in the Nox-style fonts, off in Caudex (Options' Original Style Fonts, --original-fonts)",
          [&app, &con, onOff, extras](const Args& a) {
@@ -673,6 +685,13 @@ std::vector<Console::Command> consoleCommands(App& app)
              }
              const std::string now = app.dynamic.autoAmbientOn ? "auto (" + std::to_string(app.dynamic.autoAmbient.percent()) + "% here)" : std::to_string(app.dynamic.ambientLight);
              con.print("ambientlight " + now + (dynamicShadowsOn(app) ? "" : " (needs dynamic shadows)"), Yellow);
+         }},
+        {"shadowdarkness", Console::kNoxsdl, "[0-100]: how dark dynamic shadows are, percent (--shadow-darkness)",
+         [&app, &con, extras](const Args& a) {
+             if (!a.empty()) {
+                 extras([&a](OptionsWindow::Extras& e) { e.setShadowDarkness(a[0]); });
+             }
+             con.print("shadowdarkness " + std::to_string(app.dynamic.shadowDarkness) + (dynamicShadowsOn(app) ? "" : " (needs dynamic shadows)"), Yellow);
          }},
         {"stockeffects", Console::kNoxsdl, "[on|off]: the effects' pixel shapes and sprites: Smooth Spell FX and HD FX off (--stock-effects)",
          [onOff, says, extras](const Args& a) {

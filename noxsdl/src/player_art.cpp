@@ -16,6 +16,7 @@ constexpr std::uint8_t kIdle = 0;
 constexpr std::uint8_t kWalk = 4;
 constexpr std::uint8_t kRun = 6;
 constexpr std::uint8_t kPoint = 16;
+constexpr std::uint8_t kTalk = 19;
 constexpr std::uint8_t kAxeStrike = 35;
 constexpr std::uint8_t kGreatSwordStrike = 37;
 constexpr std::uint8_t kHammerStrike = 39;
@@ -29,6 +30,8 @@ constexpr std::uint32_t kShirts = 0xC00;
 constexpr std::uint32_t kWizardRobe = 0x4000;
 constexpr std::uint32_t kShields = 0x3000000;
 constexpr std::uint32_t kRoundShield = 0x1000000; // else the kite shield
+
+constexpr std::uint32_t kBow = 0x4; // (weapon class bit)
 
 // Whether an AnimDir is one of `set`.
 bool dirIn(std::uint8_t dir, std::initializer_list<std::uint8_t> set)
@@ -51,6 +54,8 @@ std::vector<PlayerLayer> playerLayers(const nox::things::DrawSpec& draw, const P
     if (!npc) {
         if (stateIndex == kWalk && (look.buffs & kEnchantSneak)) {
             stateIndex = kSneak;
+        } else if (stateIndex == kIdle && look.talking) {
+            stateIndex = kTalk;
         }
         // A state without art falls back to IDLE (a player's only).
         if (stateIndex >= draw.playerStates.size() || !draw.playerStates[stateIndex]) {
@@ -137,7 +142,9 @@ std::vector<PlayerLayer> playerLayers(const nox::things::DrawSpec& draw, const P
         }
     };
     // Facing AnimDirs 0-3 or 6 (not in a great sword strike) the weapons go under the armour; else over.
-    if (dirIn(dir, {0, 1, 2, 3, 6}) && order != kGreatSwordStrike) {
+    // (noxcpp) But the HD animations' bow, held on the side toward the eye (PlayerLook::hdArt), goes over it.
+    const bool bowOver = look.hdArt && (look.weaponEquip & kBow) && dirIn(dir, {0, 3, 6});
+    if (dirIn(dir, {0, 1, 2, 3, 6}) && order != kGreatSwordStrike && !bowOver) {
         weapons();
         armour();
     } else {
@@ -468,6 +475,20 @@ RecordLook recordLook(const TypeArt& art, const nox::map::xfer::Data& data, std:
         }
     }
     return look;
+}
+
+std::optional<std::uint8_t> recordFacing(const nox::map::xfer::Data& data)
+{
+    const auto index = [](const std::array<std::int32_t, 2>& d) {
+        return static_cast<std::uint8_t>((std::clamp(d[1], -1, 1) + 1) * 3 + (std::clamp(d[0], -1, 1) + 1));
+    };
+    if (const auto* m = std::get_if<nox::map::xfer::Monster>(&data)) {
+        return index(m->direction);
+    }
+    if (const auto* n = std::get_if<nox::map::xfer::Npc>(&data)) {
+        return index(n->direction);
+    }
+    return std::nullopt;
 }
 
 std::vector<LookLayer> lookLayers(const TypeArt& art, const RecordLook& look, std::optional<nox::things::ImageRef> image,

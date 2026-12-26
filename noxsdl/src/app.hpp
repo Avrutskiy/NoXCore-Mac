@@ -100,6 +100,7 @@
 #include "updater.hpp"
 #include "view3d.hpp"
 #include "whats_new.hpp"
+#include "patch_warning.hpp"
 #include "weather.hpp"
 
 #include "noxcore/client/character_notes.hpp"
@@ -143,6 +144,7 @@ namespace movies = nox::client::movies;
 
 struct AnimTrack {
     std::uint8_t state = 0;
+    nox::client::HeldFacing facing; ///< a creature's, held a moment before it shows another
     double start = 0;   ///< game frame (interpolated clock) the state was first seen
     double landed = -1; ///< a player's jump held past its landing: when the landing came (else -1)
     FrameSteps steps;   ///< the server's frames of it (a Slave animation's)
@@ -375,7 +377,7 @@ struct App {
     /// The menus' pointer sparks (mainloop), stepped 30 times a second; a press since
     /// the last step counts even if it's let go already.
     std::unique_ptr<ScreenParticles> shellSparks;
-    std::uint64_t shellSparkMs = 0;
+    std::uint64_t shellSparkTick = 0;
     bool shellPressed = false;
     std::unique_ptr<QuitMenu> quitMenu;                 ///< in game, on Escape
     std::unique_ptr<ServerOptions> serverOptions;       ///< the host's Server Settings (Gameplay Controls)
@@ -422,6 +424,7 @@ struct App {
     bool noUpdateCheck = false; ///< --no-update-check
     /// (noxcpp) What's New over the main menu after an update (whats_new.hpp), and its noxcore.cfg line.
     whatsnew::State whatsNew;
+    patchwarning::State patchWarning; ///< (noxcpp) the game's files older than the 1.2b patch (patch_warning.hpp)
     nox::client::PlayerProfile profile;     ///< for joining from the browser
     std::filesystem::path mapCache;
     std::unique_ptr<LiveSession> live;
@@ -727,6 +730,10 @@ struct App {
     /// The HD image pack Options' Use HD Images draws from (empty: none found): --image-pack, else
     /// video_hd.nxp beside noxcore.exe, else in the game folder.
     std::filesystem::path imagePack;
+    /// The same for the HD animations, a pack of their own laid over it (Use HD Animations):
+    /// --animation-pack, else video_hd_animations.nxp in the same places.
+    std::filesystem::path animationPack;
+    bool hdPlayerArt = false; ///< it's in use (remakePictures): PlayerLook::hdArt
     ShadowSetup shadowSetup; ///< the masks dynamic shadows take the painted shadows out by
     std::uint64_t fpsSince = 0; ///< SDL_GetTicks() when the current count started
     int fpsFrames = 0;
@@ -761,6 +768,20 @@ struct App {
         nox::client::BoulderRoll roll;
     };
     std::unordered_map<std::uint16_t, BoulderPick> boulderRolls;
+    /// Live: how each creature that looks around as it stands holds its head, stepped once every
+    /// kLookAroundStep game frames (`step`: the last it stepped in).
+    struct LookPick {
+        std::uint32_t step = 0;
+        nox::client::LookAround look;
+    };
+    std::unordered_map<std::uint16_t, LookPick> looks;
+    /// Live: where each thrown chakram and shuriken was these last game frames, its after-images
+    /// (`frame`: the last it was noted in).
+    struct Trail {
+        std::uint32_t frame = ~0u;
+        nox::client::AfterImages images;
+    };
+    std::unordered_map<std::uint16_t, Trail> trails;
     /// Live: this frame's overlays drawn over the scene, each noted by its drawable's scene item as
     /// the scene's sort draws the drawable (liveSprites' overlay): the friend dots, the flags whose
     /// team name is drawn, the drawables whose damage numbers are drawn.
@@ -917,6 +938,14 @@ struct App {
     std::uint32_t flightFrame = 0; ///< the last client frame (30 a second) it was stepped on
     bool forceAwardFlight = false; ///< --award-flight: fly awards as a solo game does (tests)
     std::uint32_t gameOversSeen = 0; ///< the World's game-over count the scoreboard has opened for
+    /// A count of the World's that has gone on since it was last looked at.
+    struct CountSeen {
+        std::uint32_t seen = 0;
+        bool changed(std::uint32_t now) { return std::exchange(seen, now) != now && now != 0; }
+    };
+    CountSeen questBoards, countdownBoards; ///< the quest's openings of the scoreboard
+    CountSeen optionsChanges;               ///< the options the server changed
+    CountSeen deaths;                       ///< our own
     /// The game-over banner (Gui_SetGameOverBanner): its words, GameDefeat rather than
     /// GameVictory, and when it went up (it's shown 10 seconds).
     struct GameOverBanner {
@@ -1018,7 +1047,7 @@ void handMouseTo(App& app, MouseOwner owner);
 void setOtherUnits(App& app);
 void preloadMap(App& app, const std::string& name);
 void preloadSession(App& app);
-void remakePictures(App& app, bool hdImages);
+void remakePictures(App& app, bool hdImages, bool hdAnimations);
 void applyExtras(App& app, const OptionsWindow::Extras& e);
 void applyFonts(App& app);
 void applyTextCodepage(App& app);
@@ -1259,9 +1288,9 @@ bool padModeAsking(const App& app);
 void setInputMode(App& app, bool pad);
 
 // shadow_setup.cpp
-/// Dynamic shadows are wanted, with the HD images or not: whether they can be on now, with the masks there
-/// are. False: there are none, and the player is asked whether to make them.
-bool shadowMasksReady(App& app, bool hdImages);
+/// Dynamic shadows are wanted, with the HD images and animations or not: whether they can be on now, with the
+/// masks there are. False: there are none, and the player is asked whether to make them.
+bool shadowMasksReady(App& app, bool hdImages, bool hdAnimations);
 /// They aren't: nothing to ask.
 void shadowMasksNotWanted(App& app);
 /// Each frame (menus and game), before anything of it is made (new masks drop every picture there is): the

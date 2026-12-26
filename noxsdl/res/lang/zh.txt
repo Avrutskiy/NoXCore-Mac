@@ -1671,6 +1671,9 @@ label = 路径点工具
 help = 用各多边形的环境光填充多边形（越暗的多边形越不透明）。
 label = 多边形环境光预览
 
+[editor.cmd.view.animate_creatures]
+label = 生物动画
+
 [editor.cmd.view.edges]
 label = 地板边缘
 
@@ -1755,6 +1758,9 @@ label = 特殊墙着色
 
 [editor.cmd.view.triggers]
 label = 触发器和压力板范围框
+
+[editor.cmd.view.unseen]
+label = 不可见物体
 
 [editor.cmd.view.walls]
 label = 墙
@@ -2213,6 +2219,8 @@ reset_all = 全部重置
 shortcut = 快捷键
 
 [editor.layers]
+animate_creatures = 生物动画
+animate_creatures_help = 生物和 NPC 会播放待机动画。关闭后静止不动。
 edges = 地板边缘
 edges_help = 叠加在图块上的边缘。
 extents3d = 3D 碰撞体
@@ -2266,6 +2274,8 @@ special_walls = 特殊墙着色
 special_walls_help = 在绘制的地图上，秘密墙显示为蓝色，可破坏墙为红色，窗户为青色。
 triggers = 触发器和压力板范围框
 triggers_help = 触发器和压力板的区域（按其尺寸，旋转 45 度），以各自的颜色显示。
+unseen = 不可见物体
+unseen_help = 玩家出生点、出口、声音等游戏从不绘制的东西，以图片或图标显示。
 view_help = 简易视图用平面图形代替美术画面：地板及其边缘用纯色，墙壁用沿其走向的线条（秘密墙蓝色、可破坏墙红色、窗户青色），物体用带名称的圆圈。
 view_normal = 视图：普通
 view_simple = 视图：简易
@@ -5815,6 +5825,7 @@ language = 语言
 language_restart = 重启后生效
 mouse_speed = 鼠标 x{speed}
 mouse_speed_3d = 3D 鼠标 x{speed}
+shadow_darkness = 阴影 {percent}%
 text_size = 文字 x{size}
 
 [options.display]
@@ -5846,6 +5857,7 @@ bounced_light = 反射光
 colour_blind = 色盲配色
 exact_maths = 原版精确运算
 frame_rate = 帧率
+hd_animations = 使用高清动画
 hd_images = 使用高清图像
 hd_spell_fx = 高清特效
 kill_feed = 击杀信息
@@ -5878,6 +5890,7 @@ display_fullscreen_windowed = 全屏窗口：与屏幕同样大小的无边框�
 display_windowed = 窗口化：可以移动和调整大小的窗口。
 exact_maths = 完全按照原版游戏的方式对游戏的运算取整。\n关闭时，护甲减免后的伤害、药水治疗量、负重、\n经验和磨损偶尔会相差一点，\n移动、投射物路径和视野边缘也会有极细微的差别。\n+ 适合想要原版精确行为的\n  战役和地图脚本玩家。\n适用于你主持的游戏以及单人或战役游玩，不适用于你加入的游戏。\n从下一局游戏开始生效。
 frame_rate = 右上角显示帧率和帧时间\n（开启平滑移动时还显示其延迟）。
+hd_animations = 使用高清动画包（video_hd_animations.nxp）中的角色，\n无论是否开启高清图像。\n- 没有动画包时为灰色不可用。
 hd_images = 在高清图像包（video_hd.nxp）提供的地方使用其中的图像。\n- 没有图像包时为灰色不可用。
 hd_spell_fx = 用重新绘制的法术代替原版的精灵图：\n毒云呈现为柔和翻涌的云雾，力场\n呈现为玻璃屏障，在你的屏幕分辨率下保持平滑。\n水面在原版的浑浊底色上呈现为流动的表面，\n有东西涉水时泛起涟漪，落水时溅起水花。\n+ 任何缩放下都有细致的法术效果和水面。\n- 关闭：使用原版的精灵图和水面。\n火花、射线和光晕属于“平滑法术特效”（在“常规”页）。
 interface_size = 放大游戏的 HUD 和窗口（状态条、物品栏、\n法术书、商店和对话框），以原版最小画面\n仍能放进你的窗口为限，不会被裁掉。\n菜单已经填满窗口。
@@ -5894,6 +5907,7 @@ original_fonts = 用 Nox 风格的字体显示游戏文本：原版的字形，\
 record_games = 把你玩的每局游戏（单人、主持或加入的）\n录制为录像，可在“多人”>“录像”中重看。\n录像文件夹保留最近 20 个；在那里标记“保留”\n（或在游戏中按 F8）即可永久保留。\n录像显示游戏发送给你的内容：包括聊天。
 relief = 生物、物品、墙壁和地面按每个光源所在的方向\n逐像素照亮。\n- 未使用动态阴影时为灰色不可用。
 richer_light = 火焰温暖，阴影偏冷，强光比原图更亮，\n物品和墙壁与地面相接处有柔和的阴影。\n- 未使用动态阴影时为灰色不可用。
+shadow_darkness = 动态阴影有多暗：从没有阴影到几乎全黑。\n调暗：阴影里的人和物更难看清。\n- 未使用动态阴影时为灰色不可用。
 smooth_fx = 火花、射线、光晕、线条和点在你的屏幕分辨率下\n平滑绘制，烟雾爆炸呈现为柔和的尘雾。\n+ 火花、射线和光晕更清晰。\n- 关闭：使用原版的像素形状。\n毒云和力场属于“高清特效”\n（在“更多”页）。
 smoothing = 服务器每秒 30 次更新之间的移动如何绘制。\n关闭：按服务器每秒 30 步绘制，帧率为你的帧率。\n平滑移动：每一步分摊到两次更新之间的各帧。\n平滑网络：所有内容都在更新之间插值绘制（增加延迟）。\n跟随服务器：跟随服务器更新；单人游戏中通常为 60 FPS。
 smoothing_match_server = 跟随服务器：单人游戏中通常锁定为 60 FPS。\n不插值。服务器更新到达时绘制，\n包括额外的移动更新（每秒 30-120 次）。\n菜单使用其正常帧率。
@@ -5951,6 +5965,11 @@ taunt = （嘲讽）
 thanks = 谢谢！
 title = 快捷聊天
 wait = 等一下！
+
+[patch_warning]
+hide = 不再显示
+text = 你的 Nox 文件缺少最后一个官方补丁 1.2b 的部分内容。\n\n游戏大部分可以运行，但有些内容可能缺失或出错，而且探险模式需要该补丁。\n\n请安装官方 1.2b 补丁，或使用 GOG 或 Origin 版本。
+title = 旧版 Nox 文件
 
 [replay]
 chat_hidden = 聊天已隐藏
@@ -6045,6 +6064,9 @@ working_game = 正在查找画在游戏图像里的阴影，以便改为绘制�
 working_hd = 正在查找画在高清图像包图像里的阴影，以便改为绘制动态阴影。\n\n可能需要一分钟。已完成 {percent}%。
 
 [update]
+animations = 有新的高清动画：{new}（{size} MB）。\n\n现在下载吗？它们将在下次启动时使用。
+animations_failed = 高清动画下载失败：{why}\n\n已保留你现有的动画。
+animations_ready = 新的高清动画已准备就绪，将在下次启动时使用。\n\n现在重新启动吗？
 checking = 正在检查更新
 download = 下载
 downloading = 正在下载 {name}：\n{done} / {total} MB（{percent}%）
@@ -6062,6 +6084,7 @@ restarting = 已更新。NoX Core 正在重新启动...
 skip = 跳过
 stopping = 正在停止...
 title = 更新
+title_animations = 高清动画
 title_available = 有可用更新
 title_hd = 高清图像
 unpacking = 正在解包 {name}：{done} MB

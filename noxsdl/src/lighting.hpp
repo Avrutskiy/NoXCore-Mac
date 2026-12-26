@@ -95,6 +95,8 @@ struct LightSource {
     /// (and `carried`) What the game gives players, monsters and what can be picked up to show them in the dark: no lamp,
     /// so it leaves out the other outlines that lights throw near it too.
     bool glow = false;
+    /// (and `glow`) What can be picked up has it to be found by: it fills no shadow of the thing's own, and shows up none of others'.
+    bool item = false;
     /// Things throw no shadows in it (a monster's or an item's glow, a missile's trail).
     bool shadowless = false;
     /// One of many in a row (a beam's, a trail's): with dynamic shadows it carries no further than the game's.
@@ -178,6 +180,8 @@ public:
     void setSkyBlur(SDL_GPURenderState* blur) { skyBlur_ = blur; }
     /// With dynamic shadows, before build(): how far past the art's own brightness the lights may take it (0: not at all).
     void setHot(float hot);
+    /// With dynamic shadows, before build(): how dark the things' shadows are, percent (lightshadow::taken).
+    void setDarkness(int darkness);
     /// With dynamic shadows, before drawPerPixel: what adds the light bounced off the floor; null: none.
     void setBounce(BounceLight* bounce) { bounce_ = bounce; }
     /// And before buildShadows: the frame's sun or moon (sun.hpp); null: none.
@@ -193,8 +197,16 @@ public:
     /// Without this call after a build() (the 3D view, the map editor), nothing is shadowed.
     /// `outlines` gives those of the casters that have one (null: they're all circles and boxes), and then
     /// has the masks to draw into outlineAtlas(). `sunWalls`: what's in the sun's way instead of `walls`.
+    /// The ambient light comes from all round: each thing keeps some of it off the floor right round its foot, but where
+    /// there's a sun, whose shadows start there.
     void buildShadows(std::span<const lightshadow::Segment> walls, std::span<const lightshadow::Caster> casters,
                       ShadowOutlines* outlines = nullptr, std::span<const lightshadow::Segment> sunWalls = {});
+    /// What a thing takes of the ambient light and the glows at its foot, 0-1 each, after buildShadows.
+    struct FootShade {
+        float round = 1; ///< the soft shade round it: all where no light throws its shadow, none in the sun or right by a lamp
+        float sun = 0;   ///< an item's: as much in the shape of its shadow in the sun, which its own glow would fill
+    };
+    FootShade footShade(const lightshadow::Caster& c) const;
     /// The outlines' mask atlas (ShadowOutlines::kWidth x kHeight), a render target; null with shadows off.
     SDL_Texture* outlineAtlas() const { return outlineAtlas_; }
     /// Whether this frame's lights are shadowed: sample then looks at what's in their way.
@@ -256,7 +268,7 @@ private:
         float height = 0; ///< LightSource's, likewise its owner and whether it's live
         std::uint32_t owner = 0;
         bool live = false;
-        bool carried = false, glow = false, shadowless = false, chained = false;
+        bool carried = false, glow = false, item = false, shadowless = false, chained = false;
         float further = 1;     ///< LightSource's
         float lift = 0;        ///< how much brighter it is where it's weakest, with a row
         float fade = 0;        ///< and how fast it fades on its way in haze, for each unit
@@ -291,8 +303,8 @@ private:
     /// (`summed`: with dynamic shadows, not clamped above: eased() at the end does.)
     static void add(Accum& p, const Resolved& l, float amount, bool summed = false);
     /// Such a sum, of one colour, as it's shown; `clear`: what it would be without the things' shadows; `hot`: setHot's,
-    /// for that colour.
-    static float eased(float sum, float clear, float ambient, float hot);
+    /// for that colour; `deep`: Look's.
+    static float eased(float sum, float ambient, float hot);
 
     int originI_ = 0; ///< lattice index of grid column 0 (world x = 23 * i - 11)
     int originJ_ = 0;
@@ -362,13 +374,18 @@ private:
         float strength = 0; ///< how much darker it makes the floor at the feet
     };
     std::vector<Cut> cuts_;
+    std::vector<std::uint32_t> glowing_; ///< buildShadows': the owners of the items' glows, in order
     void setLook();
     float hot_ = 0;
     BounceLight* bounce_ = nullptr;
     Sun* sun_ = nullptr;
     lightshadow::Look look_; ///< the shader's settings, with the air's haze
+    int darkness_ = lightshadow::kDefaultDarkness; ///< setDarkness's
     std::optional<SkyLight::Source> skySource_;
     SkyLight sky_;
+    SkyLight ambientShade_; ///< the shade in the ambient light at the things' feet
+    bool ambientShaded_ = false; ///< there are some this frame
+    std::array<float, 4> view_{}; ///< build()'s camera's: left, top, right, bottom
     SDL_GPURenderState* skyBlur_ = nullptr;
     bool drawnSummed_ = false; ///< drawPerPixel last drew into sum_, not target_
 };

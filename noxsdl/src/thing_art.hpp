@@ -5,6 +5,7 @@
 // when it's made and applied as it's drawn), and z is the drawable's current height.
 #pragma once
 
+#include "camera.hpp"
 #include "cursor_pick.hpp"
 #include "light_cone.hpp"
 
@@ -32,7 +33,7 @@ enum class ItemColours { None, Weapon, Armor };
 enum class DrawFn : std::uint8_t {
     Other, Door, NPC, Maiden, Monster, Flag, Slave, PressurePlate, Harpoon,
     Magic, MagicMissile, Pixie, SpiderSpit, PlayerWaypoint, Arrow, WeakArrow, LevelUp, OblivionUp, BlueRain,
-    Boulder, MonsterGenerator, Glyph, StaticRandom,
+    Boulder, MonsterGenerator, Glyph, StaticRandom, BlackPowder,
 };
 
 /// The CLIENTUPDATE functions the effects run, named once like DrawFn (from TypeArt::clientUpdate:
@@ -63,7 +64,7 @@ struct TypeArt {
     /// fireplaces, the gauntlet exits); nullopt: all round.
     std::optional<lightcone::Cone> lightCone;
     bool flicker = false;        ///< FLAGS has FLICKER
-    /// Its light is only there for it to be found by: what can be picked up, but for the lamps (candles, lanterns, torches).
+    /// Its light is only there for it to be found by: what can be picked up, but for the lamps (candles, lanterns, a burning torch).
     bool foundByGlow = false;
     bool editorOnly = false;     ///< FLAGS has EDIT_VISIBLE: markers such as PlayerStart
     bool visibleEnable = false;  ///< CLASS has VISIBLE_ENABLE: told when it's turned on or off (drawn off: hiddenWhileOff)
@@ -83,12 +84,17 @@ struct TypeArt {
     /// FLAGS has AIRBORNE and NO_COLLIDE, not EDIT_VISIBLE: a wall hanging (shields,
     /// banners, torches), drawn after the back walls and before every sorted object.
     bool hanging = false;
+    /// Thrown with after-images behind it: a chakram or a shuriken in flight (WEAPON, AIRBORNE).
+    bool afterImages = false;
     bool airborne = false;   ///< FLAGS has AIRBORNE: a flying creature, or a thing fixed on a wall
     /// Something bumps into it and stops: a COLLIDE function but a pickup's, and no NO_COLLIDE or
     /// ALLOW_OVERLAP (a trap's glyph, a plate, an arch) in its FLAGS.
     bool solid = false;
     mutable float standing = -1; ///< standingHeight's answer (light_receivers.hpp), once it's been asked for
-    mutable std::optional<bool> casts; ///< castsShadow's (light_occluders.hpp), likewise
+    mutable std::optional<bool> casts; ///< castsShadow's (light_occluders.hpp), for what's solid, likewise
+    /// And for what's picked up or walked through, by the masks of so many changes (SpriteCache::masksSerial).
+    mutable std::uint32_t slightFor = 0;
+    mutable bool slight = false;
     mutable std::optional<bool> castersShadow; ///< shadowOfCaster's, likewise
     mutable std::optional<bool> outlined; ///< throwsOutline's (shadow_outlines.hpp), likewise
     /// A BELOW thing the scene draws with the floor's decals (the scene's second list: StaticDraw
@@ -128,6 +134,9 @@ inline bool playsFrames(const TypeArt& art)
     return art.draw.kind != Kind::Static &&
            (art.draw.kind != Kind::Random || art.drawFn == DrawFn::Slave || art.drawFn == DrawFn::Boulder);
 }
+
+/// BlackPowderDraw: a pinch of black powder on the floor, four grey dots round (x, y), unlit.
+void drawBlackPowder(SDL_Renderer* renderer, const Camera& camera, float x, float y);
 
 /// A door's leaf for each of its 32 angles (the exe's table): from the door's position to this
 /// offset, 32 units long, stepping 11.25 degrees from north-west. DoorDraw draws image[angle].
@@ -172,6 +181,18 @@ inline bool hiddenWhileOff(const TypeArt& art, bool enabled, std::uint32_t gameF
 inline std::uint32_t objectFlags(const nox::map::ObjectHeader& header)
 {
     return header.details ? header.details->flags : kObjectEnabled;
+}
+
+/// A map object whose own record has the SHADOW flag though its type hasn't is never drawn (map
+/// makers hide a pit or a wall of rock that way): the sight takes a drawable with the flag as seen
+/// only when it's reached as a sight blocker, and only the types with the flag, and doors but
+/// gates, are listed as those.
+inline constexpr std::uint32_t kObjectShadow = 0x10000;
+inline bool neverSeen(const TypeArt& art, std::uint32_t flags)
+{
+    const bool blocks = art.shadow || ((art.classes & nox::things::ObjectClass::Door) != 0 &&
+                                       (art.subclasses & nox::things::ObjectSubclass::DoorGate) == 0);
+    return (flags & kObjectShadow) != 0 && !blocks;
 }
 
 /// What a live drawable is doing, for picking its image.

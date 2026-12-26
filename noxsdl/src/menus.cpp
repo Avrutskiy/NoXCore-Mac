@@ -1074,6 +1074,7 @@ bool Menus::onSoloSelChar(gui::Window& from)
             start.map = campaignMapPath(gameDir_, soloCampaign(), slot.info.mapName); // (noxcpp: no saved copy: the mod's map)
         }
         characterFile_ = slot.plr;
+        characterChosen_ = true;
         showLoading(true);
         leave([this, start] { startSolo(start); });
         return true;
@@ -1752,8 +1753,11 @@ void Menus::drawBackground(gui::Window& w, gui::Painter& p)
     if ((w.status & nox::gui::status::Image) && !image.empty()) {
         p.image(image, pos.x + w.imageOffset.x, pos.y + w.imageOffset.y);
     }
+    const auto fraction = static_cast<Uint8>((nowMs_ * 30 % 1000) * 255 / 1000);
     for (const auto& e : eyes_.eyes()) {
-        if (e.shown()) {
+        if (e.shown() != e.wasShown) {
+            p.imageAlpha(e.image, e.x, e.y, e.shown() ? fraction : static_cast<Uint8>(255 - fraction));
+        } else if (e.shown()) {
             p.image(e.image, e.x, e.y);
         }
     }
@@ -1763,16 +1767,14 @@ void Menus::update(std::uint64_t nowMs)
 {
     nowMs_ = nowMs;
     gui_.update(nowMs);
-    // The eyes at the shell's 30 frames a second.
-    if (eyesStepMs_ == 0 || nowMs < eyesStepMs_) {
-        eyesStepMs_ = nowMs;
+    // Keep the original blink logic at 30 Hz. Skip time spent outside the menus.
+    const auto tick = nowMs * 30 / 1000;
+    if (creditsUp() || !eyesTick_ || tick < *eyesTick_ || tick - *eyesTick_ > 30) {
+        eyesTick_ = tick;
     }
-    const bool hidden = creditsUp(); // (the background hidden: its draw, which moves the eyes, not run)
-    for (int n = 0; nowMs - eyesStepMs_ >= 33 && n < 30; ++n) {  // at most a second's steps per call
-        eyesStepMs_ += 1000 / 30;
-        if (!hidden) {
-            eyes_.step();
-        }
+    while (*eyesTick_ < tick) {
+        eyes_.step();
+        ++*eyesTick_;
     }
     if (credits_) {
         // The credits' client frames (30 a second, as the shell's); gone once the fade back from
@@ -2281,6 +2283,7 @@ bool Menus::onSelChar(gui::Window& from)
         const nox::player::FileInfo info = read.infoRead ? read.info : record.info; // (the record kept without one)
         characterFile_ = record.path;
         const nox::client::PlayerProfile p = profileOf(info);
+        characterChosen_ = true;
         leave([this, p] { join(p); });
         return true;
     }
@@ -2563,6 +2566,7 @@ bool Menus::onSelColor(gui::Window& from)
         if (solo_) {
             startNewSolo();
         } else if (const auto made = saveNewCharacter()) {
+            characterChosen_ = true;
             leave([this, p = *made] { join(p); });
         }
     } else {
@@ -2631,6 +2635,7 @@ void Menus::startNewSolo()
     }
     SDL_Log("menus: saved %s", nox::pathUtf8(plr).c_str());
     characterFile_ = plr;
+    characterChosen_ = true;
     SoloStart start;
     start.info = nox::client::solo_saves::readPlr(plr).info; // (as the section writer left it)
     start.profile = profileOf(held);

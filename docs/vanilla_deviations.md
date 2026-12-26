@@ -294,7 +294,13 @@ Options switch unless noted.
   light_shadow.hpp, light_occluders.hpp). Walls and shut doors stop each light, and solid objects
   and creatures cast shadows in it, where the original's lights shine through them all: people,
   creatures, trees and poles their own outlines, as the light sees them (shadow_outlines.hpp),
-  other things a wedge as wide as they are. What casts a
+  other things a wedge as wide as they are. What can be picked up and what's walked through (crops,
+  plants, rubble, what's breaking) throw their outlines on the floor too, and what lies flat its own shape beside
+  it; rugs, floor pieces and what hangs on a wall throw none. The map's own light comes from all round: in it
+  what casts a shadow has only a soft shade on the floor right round its foot, and
+  none where the sun or moon shines on it or a lamp throws its shadow. The glow that shows what can be
+  picked up throws no shadows and fills none. How dark the shadows are is Options'
+  Shadows, 0-100% (20% by default). What casts a
   shadow is drawn without the one painted into its picture, by finished masks (shadow_pack.hpp):
   the game's own pictures' come with the game and an HD image pack's with that pack, and are made again
   only where the player has changed them, asked first (shadow_setup.hpp), and a painted
@@ -2650,3 +2656,23 @@ The engine's logic is the exe's; these are where the output differs.
   same on the Load Game screen, the in-game Save/Load menu and the list of backups.
 - **Why:** every save stays on one row and reads at a glance.
 - **Revert:** in `savelist::fill`, make the lines as the stock ones and leave out `setColumns`.
+
+### VD-94: The client's `sysop` command is out for now
+
+- **Stock:** `sysop <password>` in a joined game sends the server the password (MSG_SYSOP_PW). When
+  it's right, the player may give the server its console commands from then on.
+- **Ours (`noxsdl/src/console_commands.cpp`):** the command says it isn't in NoX Core yet. Our servers
+  still take the password from the original client.
+- **Why:** it can be abused.
+- **Revert:** send the password in the command's handler; the server's side is done.
+
+### VD-95: The HD animations' bow is drawn over the clothes facing left
+
+- **Stock:** facing up-left, left and down-left (AnimDirs 0, 3 and 6) the weapons are drawn under the
+  clothes, whatever they are. A bow is held on the side toward the eye there, so the shirt and the
+  trousers cut it in two while the head and the hands don't.
+- **Ours (`playerLayers`, `PlayerLook::hdArt`):** with HD animations in use the bow goes over the
+  clothes at those three. Its pictures have what is really in front of it cut out already. The
+  original's pictures, and every other weapon, are drawn in the stock order.
+- **Why:** the bow stays whole.
+- **Revert:** leave out `bowOver` in `playerLayers`.

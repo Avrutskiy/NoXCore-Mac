@@ -185,8 +185,7 @@ void MapEditor::rebuildView()
     try {
         const nox::map::MapFile file = me::toMapFile(*src, things_);
         view_ = std::make_unique<MapView>(file, things_, *ctx_.art, *ctx_.modifiers, MapView::ObjectSet::Editor);
-        // Zoomed out over a big map: new images up together, the original floor tiles under half size.
-        view_->setBatchImages(true);
+        // Zoomed out over a big map: the original floor tiles under half size.
         view_->setSdFloorBelow(0.5f);
         view_->setFloorMakeBudget(8); // (a first look over a big map fills in over a few frames)
         viewWalls(); // (every wall shown: none hidden as an open secret wall)
@@ -285,6 +284,8 @@ void MapEditor::renderMap()
         if (settings_.layers.view == 1) {
             drawSimpleMap(ghosts);
         } else {
+            view_->poseCreatures(camera_, settings_.layers.animateCreatures);
+            view_->setEditorMarkers(settings_.layers.unseen);
             // The scene sorted first: the floor's decals go into the floor, lit with it.
             view_->sortScene(camera_, *ctx_.sprites, ghosts);
             view_->drawFloor(ctx_.renderer, camera_, *ctx_.sprites, light);
@@ -809,8 +810,8 @@ void MapEditor::drawOverlays(ImDrawList* dl, const ImVec2& origin, const ImVec2&
                 dl->AddCircle(p, 7, col(150, 150, 150, 220), 0, 2);
                 dl->AddLine(ImVec2(p.x - 5, p.y + 5), ImVec2(p.x + 5, p.y - 5), col(150, 150, 150, 220), 2);
             }
-            if (z >= 0.5f) {
-                float ty = p.y + 6;
+            if (z >= 0.5f && (L.labelTypes || L.labelScriptNames || L.labelExtents)) {
+                float ty = p.y + std::max(6.0f, objects_->markRadius(o) + 2); // (below its icon, if it has one)
                 const auto label = [&](const std::string& text, ImU32 c) {
                     if (text.empty()) return;
                     const ImVec2 sz = ImGui::CalcTextSize(text.c_str());

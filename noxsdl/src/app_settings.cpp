@@ -167,6 +167,8 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
         } else if (name == "AmbientLight") {
             e.ambientLight = a11y::stepped(std::atoi(line.c_str() + eq + 1), OptionsWindow::kAmbientMin, OptionsWindow::kAmbientMax,
                                            OptionsWindow::kAmbientStep);
+        } else if (name == "ShadowDarkness") {
+            e.shadowDarkness = a11y::stepped(std::atoi(line.c_str() + eq + 1), 0, 100, OptionsWindow::kShadowStep);
         } else if (name == "AutoAmbient") {
             e.autoAmbient = on;
         } else if (name == "LightLooks") {
@@ -183,6 +185,8 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
             e.smoothing = smoothingSetting(std::atoi(line.c_str() + eq + 1));
         } else if (name == "HDImages") {
             e.hdImages = on;
+        } else if (name == "HDAnimations") {
+            e.hdAnimations = on;
         } else if (name == "OriginalFonts") {
             e.originalFonts = on;
         } else if (name == "CsfText") {
@@ -203,6 +207,8 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
             e.language = nox::util::lowered(v);
         } else if (name == whatsnew::kSetting) {
             e.whatsNewSeen = nox::util::trim(std::string_view(line).substr(eq + 1)); // ((noxcpp) whats_new.hpp)
+        } else if (name == patchwarning::kSetting) {
+            e.patchWarningHidden = std::atoi(line.c_str() + eq + 1) == 0;
         } else if (const auto off = std::ranges::find(soundparts::kKept, name); off != soundparts::kKept.end()) {
             e.volumesOff[static_cast<std::size_t>(off - soundparts::kKept.begin())] = std::clamp(std::atoi(line.c_str() + eq + 1), 0, 0x4000);
         } else if (name == "HanSizeBump") {
@@ -303,10 +309,10 @@ void saveExtras(App& app, const OptionsWindow::Extras& e)
     std::ostringstream out;
     out << "FrameRate = " << e.frameRate << "\nBloom = " << e.bloom << "\nPerPixelLight = " << (e.lighting != e.kLightGrid)
         << "\nDynamicShadows = " << (e.lighting == e.kLightShadows) << "\nAmbientLight = " << e.ambientLight
-        << "\nAutoAmbient = " << e.autoAmbient
+        << "\nShadowDarkness = " << e.shadowDarkness << "\nAutoAmbient = " << e.autoAmbient
         << "\nLightLooks = " << e.looks.text()
         << "\nSmoothEffects = " << e.smoothEffects << "\nHDSpellFX = " << e.hdSpellFx << "\nSmoothing = " << e.smoothing
-        << "\nHDImages = " << e.hdImages << "\nOriginalFonts = " << e.originalFonts << "\nGamma = " << e.gamma << "\nMouseAccel = " << e.mouseAccel
+        << "\nHDImages = " << e.hdImages << "\nHDAnimations = " << e.hdAnimations << "\nOriginalFonts = " << e.originalFonts << "\nGamma = " << e.gamma << "\nMouseAccel = " << e.mouseAccel
         << "\nMouseSpeed = " << e.mouseSpeed << "\nMouseSpeed3D = " << e.mouseSpeed3D << "\nKillFeed = " << e.killFeed << "\nDisplay = " << e.display
         << "\nVSync = " << e.vsync << "\nServerUpdateRate = " << e.serverUpdateRate
         << "\nServerMapVote = " << e.serverMapVote << "\nExactMaths = " << e.exactMaths << "\nUpdateCheck = " << e.updateCheck << "\nRecordGames = " << e.recordGames << "\nPendingChanges = " << e.pendingView
@@ -325,6 +331,9 @@ void saveExtras(App& app, const OptionsWindow::Extras& e)
     }
     if (!e.whatsNewSeen.empty()) {
         out << whatsnew::kSetting << " = " << e.whatsNewSeen << "\n"; // ((noxcpp) whats_new.hpp; only when set)
+    }
+    if (e.patchWarningHidden) {
+        out << patchwarning::kSetting << " = 0\n"; // (only when hidden)
     }
     for (std::size_t i = 0; i < app.volumesOff.size(); ++i) {
         if (app.volumesOff[i] != 0) {
@@ -365,13 +374,16 @@ OptionsWindow::Extras currentExtras(const App& app)
     e.bloom = app.bloom != nullptr;
     e.lighting = app.light.shadows() || app.shadowSetup.waiting ? e.kLightShadows : app.light.perPixel() ? e.kLightPixel : e.kLightGrid;
     e.ambientLight = app.dynamic.ambientLight;
+    e.shadowDarkness = app.dynamic.shadowDarkness;
     e.autoAmbient = app.dynamic.autoAmbientOn;
     e.looks = app.dynamic.looks;
     e.smoothEffects = fxdraw::smoothOn();
     e.hdSpellFx = fxdraw::spellFxOn();
     e.smoothing = app.smoothing;
-    e.hdImages = app.sprites && app.sprites->usingPack();
+    e.hdImages = app.sprites && app.sprites->usingPack(app.imagePack);
     e.hdAvailable = !app.imagePack.empty();
+    e.hdAnimations = app.sprites && app.sprites->usingPack(app.animationPack);
+    e.animationsAvailable = !app.animationPack.empty();
     e.originalFonts = app.originalFonts;
     e.csfText = app.csfText;
     e.csfShift = app.csfShift;
@@ -393,6 +405,7 @@ OptionsWindow::Extras currentExtras(const App& app)
     e.updateCheck = app.updateCheck;
     e.updateLocation = app.updatePackaged;
     e.whatsNewSeen = app.whatsNew.seen;
+    e.patchWarningHidden = app.patchWarning.hidden;
     e.recordGames = app.recordGames;
     e.setAccessibility(a11y::current());
     e.pendingView = static_cast<int>(app.pendingView);
@@ -592,18 +605,27 @@ void preloadSession(App& app)
     }
 }
 
-/// Every picture dropped and made again as it's drawn: from the HD image pack (as they were, if it can't be
-/// used), or from video.bag.
-void remakePictures(App& app, bool hdImages)
+/// Every picture dropped and made again as it's drawn: from the HD image pack, the HD animations over it (as
+/// they were, if none can be used), or from video.bag.
+void remakePictures(App& app, bool hdImages, bool hdAnimations)
 {
-    if (!hdImages) {
+    std::vector<fs::path> packs; // (the undermost first)
+    if (hdImages && !app.imagePack.empty()) {
+        packs.push_back(app.imagePack);
+    }
+    if (hdAnimations && !app.animationPack.empty()) {
+        packs.push_back(app.animationPack);
+    }
+    if (packs.empty()) {
         app.sprites->setPack(nullptr);
+        app.hdPlayerArt = false;
         SDL_Log("images: video.bag");
         return;
     }
     bool checkSources = false; // (another video.idx's pack with source keys: setPack checks each slot)
-    if (auto pack = SpriteCache::openPack(app.imagePack, app.gameDir / "video.idx", &checkSources)) {
-        app.sprites->setPack(std::move(pack), app.hdDecodeSync ? fs::path() : app.imagePack, checkSources);
+    if (auto pack = SpriteCache::openPacks(packs, app.gameDir / "video.idx", checkSources)) {
+        app.sprites->setPack(std::move(pack), !app.hdDecodeSync, checkSources);
+        app.hdPlayerArt = app.sprites->usingPack(app.animationPack);
         preloadSession(app);
         preloadMap(app, app.viewMap);
     }
@@ -654,6 +676,7 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
     app.interpolator.setPrediction(app.predictMovement);
     setOtherUnits(app);
     app.dynamic.ambientLight = e.ambientLight;
+    app.dynamic.shadowDarkness = e.shadowDarkness;
     app.dynamic.autoAmbientOn = e.autoAmbient;
     app.dynamic.looks = e.looks;
     // (The lights before the images: what's drawn without its painted shadow is wanted that way too.)
@@ -661,7 +684,7 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
     bool wantsShadows = app.shaders && app.white && e.lighting == e.kLightShadows;
     if (!wantsShadows) {
         shadowMasksNotWanted(app);
-    } else if (!shadowMasksReady(app, e.hdImages && !app.imagePack.empty())) {
+    } else if (!shadowMasksReady(app, e.hdImages, e.hdAnimations)) {
         wantsShadows = false; // (Pixel Light, till the player has said whether to make the masks)
     }
     if (app.shaders && app.white) {
@@ -672,11 +695,11 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
     if (!app.light.shadows()) {
         app.dynamic.releaseGpu(app); // (the looks' textures, as big as the view)
     }
-    // Use HD Images: the pack's images (upscaled ones and the originals), or video.bag's.
-    if (app.sprites && e.hdImages != app.sprites->usingPack()) {
-        if (!e.hdImages || !app.imagePack.empty()) {
-            remakePictures(app, e.hdImages);
-        }
+    // Use HD Images and Use HD Animations: the packs' images (upscaled ones and the originals), or video.bag's.
+    const bool images = e.hdImages && !app.imagePack.empty();
+    const bool animations = e.hdAnimations && !app.animationPack.empty();
+    if (app.sprites && (images != app.sprites->usingPack(app.imagePack) || animations != app.sprites->usingPack(app.animationPack))) {
+        remakePictures(app, images, animations);
     } else if (app.light.shadows() != shadows && app.sprites && app.sprites->usingPack()) {
         preloadSession(app); // (its images without their painted shadows, or no more of those)
         if (app.view) {
@@ -717,7 +740,7 @@ void applyFonts(App& app)
     if (app.fontFaces && app.font && app.largeFont) {
         // (noxcpp) The Han faces before the Hangul one under Chinese.
         const GameFonts::Han han{nox::l10n::language() == "zh", app.hanSizeBump};
-        app.fontFaces->apply(*app.font, *app.largeFont, app.originalFonts, app.sprites && app.sprites->usingPack(), han);
+        app.fontFaces->apply(*app.font, *app.largeFont, app.originalFonts, app.sprites && app.sprites->usingPack(app.imagePack), han);
     }
 }
 

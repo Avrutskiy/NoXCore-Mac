@@ -33,15 +33,18 @@
 // The mask is a flat picture standing at the feet, square on to that way, a pixel for each world unit. The line
 // from the light to a place on the floor meets it 1 / along of the way: there the mask says how much of the light
 // is stopped. The higher it's met, the wider the flame shines round its edge, so the softer the shadow.
+// One of what lies on the floor has a height below 0: the mask is its shape there, moved so far away from the light.
 //
 // The last ones are other lights', which a light carried about leaves out, as dark as those are bright: the six texels
 // before the outlines have where each one's light is, over floor(I), this light's floor(I) over that one's, and its row
 // (lightshadow::CutTexels). What that light doesn't get to isn't left out.
 //
-// The lights add up in a float target, past full light where they overlap, and in its alpha how bright what the things'
-// shadows (not the walls') take is. It's drawn over the scene by this shader too, with an alpha below 0 and the map's
-// ambient light as its colour: eased() as it would be without those shadows, and as much of that as they leave
-// (LightMap::eased is its CPU twin). Eased with them, one light's shadow would be lost in the others' light.
+// The lights add up in a float target, past full light where they overlap: the colour as it would be without the things'
+// shadows (the walls' are in it), the alpha how bright it is with them. It's drawn over the scene by this shader too, with an
+// alpha below 0 and the map's ambient light as its colour: eased(), and as much of that as the shadows leave, all colours
+// alike (LightMap::eased is its CPU twin). So a shadow is as dark as the light it takes was bright, and never coloured: a
+// green light's among purple ones would be purple. Eased with them, one light's shadow would be lost in the others' light.
+// (Alpha -3: the sum with its shadows, as it is. -4: a texture's light added to the sum, times the vertices' colour.)
 
 Texture2D u_texture : register(t0, space2); // the white pixel, or the lights' sum
 Texture2D u_table : register(t1, space2);   // the lights' rows
@@ -57,6 +60,7 @@ cbuffer Look : register(b0, space3)
     float u_tip;            // how much of a shadow's length its far end fades over
     float u_haze;           // how much the air scatters the light, 0-1 (fog, snow; weather.hpp)
     float u_hot;            // how far past the art's own brightness the sum may go (light_mood.hpp)
+    float u_deep;           // how dark the things' shadows are: what they leave, to this power (Options' Shadows)
 };
 
 struct PSInput {
@@ -130,8 +134,21 @@ float outlined(int row, int thrown, int cuts, float2 q)
         const float4 from = u_table.Load(int3(at, row, 0));
         const float2 s = q - from.xy;
         const float along = dot(s, from.zw); // (1: as far as the feet)
-        [branch] if (along > 0.5) {
-            const float4 size = u_table.Load(int3(at + 1, row, 0));
+        const float4 size = u_table.Load(int3(at + 1, row, 0));
+        [branch] if (size.y < 0.0) {
+            const float over = length(from.zw); // (floor(I) over the way to it)
+            const float2 way = from.zw / over;
+            const float2 place = (s - way / over) * over * size.x + way * size.y;
+            const float4 sides = u_table.Load(int3(at + 2, row, 0));
+            [branch] if (place.x > -sides.x - 1.0 && place.x < sides.y + 1.0 && place.y > -size.w - 1.0 && place.y < size.z + 1.0) {
+                float mask = maskAt(u_table.Load(int3(at + 3, row, 0)).xy + place, 0.8) * sides.z;
+                [branch] if (n >= thrown && mask > cover) {
+                    const float4 cut = u_table.Load(int3(kCut + n - thrown, row, 0));
+                    mask *= darkness((int)cut.w, (q - cut.xy) * cut.z);
+                }
+                cover = max(cover, mask);
+            }
+        } else if (along > 0.5) {
             const float high = size.y * (1.0 - 1.0 / along);
             const float blur = 0.4 + kFlame * max(saturate(1.0 - 1.0 / along), u_haze * 0.8);
             [branch] if (high < size.w + blur && high > -size.z - blur) {
@@ -157,13 +174,23 @@ float outlined(int row, int thrown, int cuts, float2 q)
     return cover;
 }
 
+// How bright a light is.
+static const float3 kBright = float3(0.3, 0.59, 0.11);
+
 float4 main(PSInput input) : SV_Target0
 {
     [branch] if (input.v_color.a < 0.0) {
-        // (-2: halved, for a blend that doubles it.)
         const float4 lights = max(u_texture.SampleLevel(u_sampler, input.v_uv, 0.0), 0.0);
-        const float3 clear = lights.rgb + lights.a;
-        return float4(eased(clear, input.v_color.rgb) * (lights.rgb / max(clear, 1e-4)) * (input.v_color.a < -1.5 ? 0.5 : 1.0), 1.0);
+        [branch] if (input.v_color.a < -3.5) {
+            const float3 light = input.v_color.rgb * lights.rgb;
+            return float4(light, dot(light, kBright));
+        }
+        const float left = pow(clamp(lights.a / max(dot(lights.rgb, kBright), 1e-4), 1e-4, 1.0), u_deep);
+        [branch] if (input.v_color.a < -2.5) {
+            return float4(lights.rgb * left, 1.0);
+        }
+        // (-2: halved, for a blend that doubles it.)
+        return float4(eased(lights.rgb, input.v_color.rgb) * left * (input.v_color.a < -1.5 ? 0.5 : 1.0), 1.0);
     }
     const float2 q = input.v_uv * 2.0 - 1.0; // offset / floor(I)
     const float row = floor(input.v_color.a);
@@ -204,5 +231,5 @@ float4 main(PSInput input) : SV_Target0
     }
     const float4 white = u_texture.Sample(u_sampler, saturate(input.v_uv));
     const float3 colour = input.v_color.rgb * white.rgb;
-    return float4(colour * amount, dot(colour, float3(0.3, 0.59, 0.11)) * taken);
+    return float4(colour * (amount + taken), dot(colour, kBright) * amount);
 }

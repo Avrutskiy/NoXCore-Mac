@@ -259,6 +259,9 @@ public:
     bool enabled() const { return status & nox::gui::status::Enabled; }
     bool hidden() const { return status & nox::gui::status::Hidden; }
     void show(bool visible);
+    /// Taken out of its parent and put back as its newest child: drawn before the others (under
+    /// them), and the first the mouse finds.
+    void restack();
     /// Position on the 640 x 480 screen.
     SDL_Point screenPos() const;
     /// This window or the first one with that id below it (depth first), or nullptr.
@@ -378,6 +381,7 @@ public:
     /// An image by name (thing.bin's named images; animations play), at its own offset; (noxcpp) a
     /// name none of them has, the hosted mod's picture of that name (Resources::modImage).
     void image(const std::string& name, int x, int y);
+    void imageAlpha(const std::string& name, int x, int y, Uint8 alpha);
     /// (noxcpp) The same darkened, `dim` set (a greyed control's: Window::dimDisabled); else as image.
     void image(const std::string& name, int x, int y, bool dim);
     /// (noxsdl's) The same `widen` units wider: its left and right thirds as drawn, its middle third
@@ -435,7 +439,8 @@ void drawFrame(Painter& p, int x, int y, int width, int height);
 struct Slide {
     Window* window = nullptr;
     SDL_Point from{}, to{};
-    int speedIn = 0, speedOut = 0; ///< game units a frame, along y (and x)
+    SDL_Point origin{}; ///< where the current leg began, including a reversal
+    std::optional<std::uint64_t> startMs;
     SDL_Point speedInXY{}, speedOutXY{};
     bool out = false;
     bool done = false;
@@ -518,13 +523,17 @@ public:
         return painter(nullptr, width, height).toLayout(x, y);
     }
 
-    /// Steps the slides (30 a second).
+    /// Position the slides at the current render time.
     void update(std::uint64_t nowMs);
     void draw(SDL_Renderer* renderer, int width, int height);
     /// (noxcpp) One top-level window alone (and the pad's focus): the start-up's message box on black.
     void drawOnly(SDL_Renderer* renderer, int width, int height, Window& top);
     /// Mouse input; returns whether a window took it.
     bool handleEvent(const SDL_Event& event, int width, int height);
+    /// Whether a window is under (x, y) of a width x height output (an enabled one or not).
+    bool overWindow(float x, float y, int width, int height);
+    /// The window a press at (x, y) would go to: enabled ones alone (hovered() finds the others too).
+    const Window* pressTarget(float x, float y, int width, int height);
 
     const Resources& resources() const { return res_; }
     /// The string table text for an id ("MainMenu.wnd:Solo"), or the id. A bare label is also
@@ -557,7 +566,6 @@ private:
     Navigator nav_;
     std::function<bool(int)> tabs_;
     bool padNav_ = true;
-    std::uint64_t lastStepMs_ = 0;
     Placement placement_;
     Painter painter(SDL_Renderer* renderer, int width, int height) const;
 };
