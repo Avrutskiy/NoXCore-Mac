@@ -149,6 +149,8 @@ std::uint8_t facingToMouse(const App& app)
                 if (const auto* d = app.live->client().world().drawable(*app.hovered)) {
                     frontY = std::clamp(static_cast<int>(d->y), 0, 0xFFFF); // (as cursorToSend sends it)
                 }
+            } else if (app.hoveredUseable) {
+                frontY = static_cast<int>(app.hoveredUseable->y); // (a lever of the map: a drawable like any other to the hover)
             }
         }
     }
@@ -803,6 +805,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
     setWindowIcon(app->window); // (window_icon.hpp: on Windows the exe's own icon is the class's already)
     if (app->input) {
         app->input->layoutChanged(); // (the key labels by this keyboard's layout, known now SDL's up)
+        app->view3d.keyLabelsChanged();
     }
     startPads(*app); // (noxcpp: the game controllers, beside the video; none is no matter)
     if (opts.useGpu) {
@@ -847,6 +850,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         app->bag = std::make_unique<nox::video::VideoBag>(gameDir / "video.bag", gameDir / "video.idx");
         app->sprites = std::make_unique<SpriteCache>(app->renderer, *app->bag);
         app->sprites->setPlaceholders(app->hdPlaceholders);
+        app->sprites->setSmoothRate(app->smoothAnimations);
         app->shaders = GpuShaders::create(app->renderer); // (only on the GPU renderer)
         if (app->shaders) {
             app->sprites->setMaterialShader(app->shaders->material(), app->shaders->materialSplit());
@@ -867,7 +871,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             // --stock-effects, --grid-light, --no-bloom and --no-fps turn them off for this run.
             // (noxcpp) An HD pack an update staged put in place before the pack is opened, and the
             // last update's replaced files removed (updater.hpp).
-            const bool packGiven = !app->imagePack.empty(), animationsGiven = !app->animationPack.empty();
+            const bool packGiven = !app->imagePack.empty(), animationsGiven = !app->animationPack.empty(), modelsGiven = !app->view3d.modelPack().empty();
             {
                 const fs::path exeDir = exeFolder();
                 // The HD image pack and the HD animations': beside noxcore.exe, else in the game folder.
@@ -885,17 +889,29 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
                     }
                 }
             }
-            SDL_Log("image pack: %s", app->imagePack.empty() ? "none (Use HD Images is greyed)"
+            SDL_Log("image pack: %s", app->imagePack.empty() ? "none"
                                                               : nox::pathUtf8(app->imagePack).c_str());
             if (!app->animationPack.empty()) {
                 SDL_Log("animation pack: %s", nox::pathUtf8(app->animationPack).c_str());
+            }
+            {
+                // (The 3D models': the same places.)
+                const fs::path exeDir = exeFolder();
+                const fs::path models[] = {exeDir.empty() ? exeDir : exeDir / "models3d.nxm", gameDir / "models3d.nxm"};
+                Updater::beforeStart(exeDir, {std::begin(models), std::end(models)});
+                app->view3d.findModelPack(models);
             }
             noteWhatsNewSettings(*app, backend::settingsDirectory(gameDir)); // ((noxcpp) a new install's: whats_new.hpp)
             OptionsWindow::Extras extras = loadExtras(backend::settingsDirectory(gameDir));
             app->whatsNew.seen = extras.whatsNewSeen;
             app->patchWarning.hidden = extras.patchWarningHidden;
-            extras.hdImages = (extras.hdImages || opts.hdImages) && !app->imagePack.empty();
-            extras.hdAnimations = (extras.hdAnimations || opts.hdAnimations) && !app->animationPack.empty();
+            // (A switch whose pack isn't there stays as it's set: applyExtras.)
+            extras.hdImages = extras.hdImages || (opts.hdImages && !app->imagePack.empty());
+            extras.hdAnimations = extras.hdAnimations || (opts.hdAnimations && !app->animationPack.empty());
+            extras.models3d = extras.models3d || opts.models3d;
+            if (opts.smoothAnimations) {
+                extras.smoothAnimations = std::clamp(*opts.smoothAnimations / 30, 0, 2);
+            }
             if (opts.originalFonts) {
                 extras.originalFonts = *opts.originalFonts;
             }
@@ -970,7 +986,8 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
             std::error_code ec;
             app->updatePackaged = !exeDir.empty() && fs::is_regular_file(exeDir / nox::update::kLocationFile, ec);
             if (app->updatePackaged && extras.updateCheck && !app->noUpdateCheck) {
-                app->updater = Updater::start(exeDir, {packGiven ? fs::path() : app->imagePack, animationsGiven ? fs::path() : app->animationPack},
+                app->updater = Updater::start(exeDir, {packGiven ? fs::path() : app->imagePack, animationsGiven ? fs::path() : app->animationPack,
+                                                       modelsGiven ? fs::path() : app->view3d.modelPack()},
                                               SDL_GetTicks());
             }
         }
@@ -978,7 +995,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char* argv[])
         preloadSession(*app); // (the pack's set on first: the session's images queued now that the art is known)
         try {
             // The game text's faces (the Nox-style fonts from the fonts folder beside the exe) and
-            // the two Fonts set to the ones Original Style Fonts and Use HD Images pick.
+            // the two Fonts set to the ones Original Style Fonts and the HD images pick.
             app->fontFaces = std::make_unique<GameFonts>(app->renderer, gameDir, exeFolder() / "fonts");
             app->font = std::make_unique<Font>(Font::kDefaultCell);
             app->largeFont = std::make_unique<Font>(Font::kLargeCell);
@@ -1345,6 +1362,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
     }
     if (event->type == SDL_EVENT_KEYMAP_CHANGED && app->input) {
         app->input->layoutChanged(); // (another keyboard layout: the keys' labels as it prints them)
+        app->view3d.keyLabelsChanged();
     }
     // The play-test's game has the window; F2 goes back to the editor (and the editor's Play keys:
     // Release Mouse, Stop, Pause).
@@ -1463,7 +1481,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
             break;
         }
     }
-    // The 3D view's mouse look, W A S D, and 1-5 / E / R as the game's controls (view3d.hpp).
+    // The 3D view's mouse look and its own keys (view3d.hpp, view3d_keys.hpp).
     if (std::string control; app->view3d.handleEvent(*event, control)) {
         if (!control.empty() && app->live) {
             liveControls(*app, {control});
@@ -1714,7 +1732,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
                     }
                 }
                 // (noxcpp) Select Spell Set 1-5's keys (noxcore.cfg's: no binding has them).
-                if (spellSetKey(*app, *code)) {
+                if (spellSetKey(*app, *code) || view3dToggleKey(*app, *code)) {
                     break;
                 }
             }
@@ -1812,7 +1830,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
                 const std::uint32_t code = event->wheel.y > 0 ? nox::config::kWheelUp : nox::config::kWheelDown;
                 const auto controls = app->input->press(code);
                 app->input->release(code);
-                if (controls.empty() && spellSetKey(*app, code)) {
+                if (controls.empty() && (spellSetKey(*app, code) || view3dToggleKey(*app, code))) {
                     break; // ((noxcpp) a wheel step given to Select Spell Set N)
                 }
                 liveControls(*app, controls);
@@ -1833,9 +1851,8 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
         // (The scoreboard doesn't take the mouse: its draw shows the quest list and the full board
         // modal, but with nothing on them to click, that only left players unable to move or fight
         // while the board was up.)
-        if (event->button.button == SDL_BUTTON_RIGHT && down && app->inventory && app->inventory->identifying() &&
-            app->inventory->contains(event->button.x, event->button.y, cam.viewWidth, cam.viewHeight)) {
-            app->inventory->stopIdentify(); // the right button leaves identify mode (the inventory window's case 9)
+        if (event->button.button == SDL_BUTTON_RIGHT && down && app->inventory && app->inventory->identifying() && app->inventory->isOpen()) {
+            app->inventory->stopIdentify(); // the right button leaves identify mode wherever it's pressed (the inventory window's case 9)
             break;
         }
         if (event->button.button == SDL_BUTTON_RIGHT && down && app->inventory &&
@@ -1884,7 +1901,7 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event)
         }
         // Its bindings: MoveForward and Action act while held (SDL_AppIterate), others now.
         const auto controls = app->input->press(*code);
-        if (controls.empty() && spellSetKey(*app, *code)) {
+        if (controls.empty() && (spellSetKey(*app, *code) || view3dToggleKey(*app, *code))) {
             break; // ((noxcpp) a button given to Select Spell Set N)
         }
         liveControls(*app, controls);
@@ -1979,6 +1996,9 @@ SDL_AppResult menusFrame(App& app, bool shotReady)
             app.testMouse.reset(); // (the mouse left where it was)
         } else {
             e = scriptedMouseEvent(m);
+            if (m.action == 9) {
+                app.testMouse.reset();
+            }
         }
         SDL_PushEvent(&e);
     }
@@ -2062,7 +2082,7 @@ SDL_AppResult menusFrame(App& app, bool shotReady)
             const bool down = app.shellPressed || (buttons & SDL_BUTTON_LMASK) != 0;
             app.shellPressed = false;
             if (app.menus && app.menus->characterChosen()) {
-                continue; // (none any more, nor ShellMouseBoom; those flying burn out)
+                continue; // (none until the menus come up again, nor ShellMouseBoom; those flying burn out)
             }
             const SDL_Point at{static_cast<int>(std::floor((m.x - ox) / scale)),
                                static_cast<int>(std::floor((m.y - oy) / scale))};
@@ -2197,11 +2217,13 @@ void updateGameWindows(App& app)
         const bool quest = (game.gameFlags & 0x1000) != 0;
         if (game.overCount != app.gameOversSeen) {
             app.gameOversSeen = game.overCount;
-            app.rankBoard->gameOver(quest, app.online);
+            app.rankBoard->gameOver(quest, app.online, matchStatsAtEnd(app)); // (noxcpp: Match Stats)
             app.banner = gameOverBanner(app);
+            app.matchResult = matchstats::resultOf(app.live->client().world());
         }
         if (app.gameWasOver && !game.over) {
             app.banner.reset(); // (the next map)
+            app.matchResult = {};
         }
         app.gameWasOver = game.over;
         app.rankBoard->update(game.over, quest, app.online);
@@ -2227,7 +2249,8 @@ void updateGameWindows(App& app)
         app.barDrag.reset();
     }
     if (app.mapVote) {
-        app.mapVote->update(app.live->client().mapVote(), SDL_GetTicks());
+        // (While the Match Stats page is up the vote keeps to its small row over it.)
+        app.mapVote->update(app.live->client().mapVote(), SDL_GetTicks(), matchStatsShown(app), matchStatsAtEnd(app));
     }
     for (auto& [id, ui] : app.modeUis) {
         ui->update(app); // (the modes' own: a mode's map)
@@ -2550,10 +2573,11 @@ void sendGameInput(App& app)
     }
     if (steer == PadSteer::None && mouseAims) { // (the pad's cursor point is padSteer's)
         const SDL_FPoint m = mousePos(app);
-        client.setCursor(static_cast<int>(app.camera.left() + m.x / app.camera.zoom),
-                         static_cast<int>(app.camera.top() + m.y / app.camera.zoom));
         // The drawable the cursor's on (the frame's hover pick, clientOnCursorHover): its y goes as the
-        // cursor's, so an attack or spell aims where it stands (CliNet_QueuePlayerInput).
+        // cursor's, so an attack or spell aims where it stands (CliNet_QueuePlayerInput). A useable
+        // thing of the map (a lever, a switch) isn't in the client's world: its y is put here.
+        client.setCursor(static_cast<int>(app.camera.left() + m.x / app.camera.zoom),
+                         static_cast<int>(app.hoveredUseable ? app.hoveredUseable->y : app.camera.top() + m.y / app.camera.zoom));
         client.setCursorSprite(app.hovered);
     }
 }
@@ -2564,25 +2588,24 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
 {
     SightMap* sight = nullptr;
     LightMap* light = nullptr;
-    // The weather (a script mode's nox.weather, or the console's test): moved on before the light
+    // The weather (a script mode's nox.weather, or the console's): moved on before the light
     // pass, which it darkens and flashes.
-    WeatherFx* weather = app.weather && !app.view3d.active() ? app.weather.get() : nullptr;
+    WeatherFx* weather = app.weather.get();
     if (weather) {
         static const nox::modes::script::weather::Told kNone{};
         const nox::modes::script::weather::Told* told = app.live && app.scriptUi ? &app.scriptUi->weather() : &kNone;
-#ifndef NOX_NO_TEST_COMMANDS
-        if (app.weatherTest) {
-            told = &*app.weatherTest;
+        if (app.weatherHere) {
+            told = &*app.weatherHere;
         }
-#endif
         weather->update(*told, SDL_GetTicksNS(), app.camera, static_cast<WeatherFx::Level>(std::clamp(app.weatherEffects, 0, 2)));
     }
     if (app.lineOfSight.value_or(app.live != nullptr)) {
+        const Camera seen = sightCamera(app);
         auto& blockers = app.sightBlockerList;
         blockers.clear();
         sightBlockers(app, blockers); // (the live ones, then the map's)
         // (The map's near enough to matter, each numbered as in the whole list.)
-        const std::array<float, 4> blockerArea = SightMap::blockerArea(app.camera);
+        const std::array<float, 4> blockerArea = SightMap::blockerArea(seen);
         app.view->sightBlockers(blockers, app.live ? &liveCodes : nullptr, &blockerArea);
         // The eye: the view's centre (which holds the shake the camera took) plus the shake as
         // the scene draw swings it before working out the sight, so a shaken view keeps the
@@ -2590,7 +2613,7 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
         const int jiggle = app.effects->jiggle();
         const int eyeShift = jiggle > 0 ? 1 - jiggle : jiggle < 0 ? -1 - jiggle : 0;
         app.sight.setClassicWalls(app.classicWalls);
-        app.sight.build(app.camera, app.view->walls(), &app.view->wallGrid(), app.view->windows(), app.view->doorWalls(), app.things,
+        app.sight.build(seen, app.view->walls(), &app.view->wallGrid(), app.view->windows(), app.view->doorWalls(), app.things,
                         blockers, eyeShift);
         app.sight.setSoftEdges(app.softShadowEdge);
         sight = &app.sight;
@@ -2609,7 +2632,7 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
         const Rgb mapAmbient = app.ambient.value_or(app.view->ambientAt(app.camera.x, app.camera.y));
         Rgb ambient = dynamicAmbient(app, mapAmbient);
         if (weather) {
-            ambient = weather->ambient(ambient, dynamicShadowsOn(app));
+            ambient = weather->ambient(ambient, dynamicLightOn(app));
         }
         std::vector<LightSource> lights = frameLights(app, liveCodes, sight);
         dynamicLights(app, lights, mapAmbient, ambient, weather);
@@ -2632,14 +2655,14 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
     }
     updatePending(app); // (a map editor session's walls, floor and things not yet published: drawing only)
     feedWaterRipples(app); // (HD water's ripples and splashes, from the drawables over it: drawing only)
-    if (app.live && app.minimap && app.view3d.active()) {
+    if (app.live && app.minimap && !app.view3d.flat()) {
         // (In 2D the scene's sort lists the obelisks it draws: liveSprites, drawnMarkers.)
         app.minimap->observe(app.live->client().world(), app.camera, sight); // obelisks seen
     }
     const std::uint64_t worldDrawStart = app.frameStats ? SDL_GetTicksNS() : 0;
     beginDynamicLighting(app, liveCodes, sight, extra);
-    if (app.view3d.active()) {
-        // The world in first person (view3d_app.hpp); the HUD and windows draw over it.
+    if (app.view3d.drawsWorld()) {
+        // The world in first person or from above with models (view3d_app.hpp); the HUD and windows draw over it.
         drawWorld3D(app, light, extra, liveCodes, sight);
     } else {
         app.view->setFadeObjects(app.fadeObjects);
@@ -2668,7 +2691,7 @@ void drawWorld(App& app, std::vector<MapView::SceneSprite>& extra, const std::se
         }
         app.view->drawScene(app.renderer, app.camera, *app.sprites, extra, app.live ? &liveCodes : nullptr,
                              light, sight);
-        drawRelief(app);
+        drawRelief(app, sight);
         if (app.frameStats) {
             app.worldDrawTimes.push_back(static_cast<float>(static_cast<double>(SDL_GetTicksNS() - worldDrawStart) / 1e6));
         }
@@ -2805,12 +2828,29 @@ void drawGameHud(App& app)
         app.book->draw(app.renderer, bookContext(app), app.camera.viewWidth, app.camera.viewHeight);
         drawFlight(app); // (the award flying to the bars)
     }
-    if (app.renderGui) {
+    if (app.renderGui && !matchStatsShown(app)) { // (noxcpp: its frame would look out from behind that page)
         drawGameOverBanner(app); // (under the windows, the scoreboard among them)
     }
     if (app.rankBoard && app.renderGui) {
         app.rankBoard->draw(app.renderer, client.world(), client.netCode(), gameFrame(app), app.camera.viewWidth,
                              app.camera.viewHeight);
+    }
+    // The Match Stats page: over the weapon panel, which reaches into it on a small screen, but under an open
+    // inventory and a mode's own windows.
+    const auto matchStats = [&] {
+        if (!app.renderGui || !matchStatsShown(app)) {
+            return;
+        }
+        MatchStatsPage::Around around;
+        around.mode = modeTitle(app);
+        around.key = rankKey(app);
+        around.result = app.matchResult;
+        around.top = app.mapVote ? app.mapVote->takenTo(client.mapVote(), hudW, hudH, hudScale) : 0.0f;
+        app.matchStatsPage->draw(app.renderer, *app.sprites, client.world(), client.netCode(), gameFrame(app), hudW, hudH, hudScale, around);
+    };
+    const bool statsUnder = (app.inventory && app.inventory->isOpen()) || playingMode(app);
+    if (statsUnder) {
+        matchStats();
     }
     if (app.mapVote && app.renderGui) {
         // (Over the scoreboard a match's end opens.)
@@ -2834,6 +2874,9 @@ void drawGameHud(App& app)
         }
         app.inventory->draw(app.renderer, client.world(), client.netCode(), app.camera.viewWidth,
                              app.camera.viewHeight, mousePos(app));
+    }
+    if (!statsUnder) {
+        matchStats();
     }
     const bool hudHidden = app.tradeScreens && app.tradeScreens->hidesHud(); // (renderGUI off)
     if (app.summon && app.renderGui && !hudHidden && hudPieces) {
@@ -3193,6 +3236,7 @@ SDL_AppResult SDL_AppIterate(void* appstate)
             // falls on as the game draws (paused_draw.hpp).
             app->effects->drawWhilePaused(SDL_GetTicks(), app->host && (app->host->gameFlags() & nox::server::GameFlag::Paused) != 0);
             app->effects->sceneSprites(*app->sprites, extra);
+            app->view3d.noteSummons(extra, *app->effects);
             // Screen shake moves the view down (Cli_SetCameraCenter adds it to the centre's y).
             app->camera.y += static_cast<float>(app->effects->jiggle());
             // Map objects the server also sends (the same number, where the map has it): ours
@@ -3257,24 +3301,24 @@ SDL_AppResult SDL_AppIterate(void* appstate)
     SDL_SetRenderDrawColor(app->renderer, 255, 220, 64, SDL_ALPHA_OPAQUE);
     for (const auto& m : markers) {
         const SDL_FRect r = app->camera.toScreen(m.x - 6, m.y - 40, 12, 40);
-        if (worldShown && !app->view3d.active()) { // (2D only)
+        if (worldShown && app->view3d.flat()) { // (2D only)
             SDL_RenderFillRect(app->renderer, &r);
         }
     }
-    if (!whiteFlash && worldShown && !app->view3d.active()) { // (2D only)
+    if (!whiteFlash && worldShown && app->view3d.flat()) { // (2D only)
         drawFlagLabels(*app);
         drawHealthBars(*app, healthBars);
         drawMinionDots(*app);
         drawDamageNumbers(*app);
-        if (app->renderBubbles) {
-            if (!(app->replay && app->replay->chatHidden)) { // ((noxcpp) a replay's chat hidden: its bubbles too)
-                drawChatBubbles(*app, gameFrame(*app));
-            }
-        }
-        if (app->live) {
-            for (auto& [id, ui] : app->modeUis) {
-                ui->drawWorld(*app, app->renderer); // (a mode's labels over things, under the HUD)
-            }
+    }
+    // (In first person too, over the speaker's head; not on the way there or back.)
+    if (!whiteFlash && worldShown && app->renderBubbles && (app->view3d.flat() || app->view3d.above() <= 0) &&
+        !(app->replay && app->replay->chatHidden)) { // ((noxcpp) a replay's chat hidden: its bubbles too)
+        drawChatBubbles(*app, gameFrame(*app));
+    }
+    if (!whiteFlash && worldShown && app->view3d.flat() && app->live) {
+        for (auto& [id, ui] : app->modeUis) {
+            ui->drawWorld(*app, app->renderer); // (a mode's labels over things, under the HUD)
         }
     }
     if (app->live && app->cinematics) {

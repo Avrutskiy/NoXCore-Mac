@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 
 # The version players see (the splash screen, the console's version command, the programs' file
 # properties). Raise it together with the titles in noxsdl/res/whatsnew.txt.
-project(noxcpp VERSION 1.0.3 LANGUAGES C CXX)
+project(noxcpp VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -53,6 +53,7 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(NoxWarnings)
+include(NoxOptimize)
 # Development harnesses, when the tree has them (the published source has none): before the
 # dependencies, so a harness build compiles them with the same sanitizers.
 set(NOX_HAS_FUZZ OFF)

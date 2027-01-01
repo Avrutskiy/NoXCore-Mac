@@ -108,7 +108,7 @@ QuickbarState quickbarState(const App& app)
     q.multiclass = multiclass(app);
     q.bottles = app.inventory ? &app.inventory->bottles() : nullptr;
     if (app.input) {
-        q.slotKeys = &app.input->slotLabels();
+        q.slotKeys = app.view3d.active() ? &app.view3d.slotLabels() : &app.input->slotLabels();
         q.potionKeys = &app.input->potionLabels();
     }
     return q;
@@ -1304,6 +1304,9 @@ bool leftMouse(App& app, bool down, float x, float y)
         // the cage or a target cursor instead, the item stayed held, and the next press on a cell
         // took another, leaving the first out of the grid: the bottle slots kept its count.
         // The scroll bar's knob or track, pressed, is let go there the same way.
+        return true;
+    }
+    if (app.inventory && app.inventory->identifyMouse(down, x, y, w, h, app.tradeScreens && app.tradeScreens->overStock(x, y, w, h))) {
         return true;
     }
     if (app.armed) {

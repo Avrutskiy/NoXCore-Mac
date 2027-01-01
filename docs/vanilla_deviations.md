@@ -297,8 +297,10 @@ Options switch unless noted.
   other things a wedge as wide as they are. What can be picked up and what's walked through (crops,
   plants, rubble, what's breaking) throw their outlines on the floor too, and what lies flat its own shape beside
   it; rugs, floor pieces and what hangs on a wall throw none. The map's own light comes from all round: in it
-  what casts a shadow has only a soft shade on the floor right round its foot, and
-  none where the sun or moon shines on it or a lamp throws its shadow. The glow that shows what can be
+  what casts a shadow has only a soft shade on the floor right under it, in its own shape: creatures' under their
+  bodies and feet, one in the air's below it, an item's close round it, and faintly away from the lamps where they're
+  too far to throw a shadow (a barrel's, a crate's or a column's is round its foot, thin stems apart from each other have
+  none). There's none where the sun or moon shines on it or a lamp throws its shadow. The glow that shows what can be
   picked up throws no shadows and fills none. How dark the shadows are is Options'
   Shadows, 0-100% (20% by default). What casts a
   shadow is drawn without the one painted into its picture, by finished masks (shadow_pack.hpp):
@@ -322,9 +324,14 @@ Options switch unless noted.
   snow soften the lights: paler shadows with softer edges, pools of light that fade sooner, and the
   air glowing round each light (air_light.hpp); rain and flakes take the colour of the lights near
   them, and a storm's lightning comes from one side, throwing the shadows of walls, trees and
-  creatures for as long as it lasts (sky_light.hpp). Not in the 3D view. Extra looks go with it, each
+  creatures for as long as it lasts (sky_light.hpp). Coloured light shows in its own colour on what has little
+  of that colour to give back (shine.frag.hlsl); lava, the monster generators maps place and walls of magic give light,
+  which the original gives none (glow_lights.hpp); and armour, weapons and whatever else can be picked up and has a
+  white light to be found by are lit as other things are, where the original draws them full bright: that light takes
+  the colour of the light round it and fades where there's enough, and in the dark or the shade it's nearly as it was
+  (LightMap::buildShadows). Not in the 3D view. Extra looks go with it, each
   with a switch of its own (light_looks.hpp; the console's noxsdl lightlooks): soft shade on the floor
-  along walls and round what stands on it (contact_shade.hpp); cooler shade, warmer lamps that waver a little, and
+  along walls and round barrels, crates and columns (contact_shade.hpp); cooler shade, warmer lamps that waver a little, and
   strong lights that take the floor past its art's own brightness (light_mood.hpp); and creatures,
   things, walls and floors lit pixel by pixel by where the lights are, their shape taken from their
   own pictures, with a bright edge on what stands near a light (relief.hpp); light carried on
@@ -497,7 +504,7 @@ Options switch unless noted.
 - **Options' advanced panel has three tabs** (2026-10-14; Lighting with dynamic shadows): General, More
   and Lighting along its top, drawn as the Server Settings' tabs (servopts.wnd's UITabs art); More holds
   the rarely changed switches (Soft Shadow Edge, Fade Objects, Render GUI, Frame Rate), Lighting what
-  goes with dynamic shadows, General the rest. The game's panel (AdVidOpt.wnd) is one list. It opens on
+  goes with dynamic shadows, General the rest (Smooth Animations under Art, since 2026-12-31). The game's panel (AdVidOpt.wnd) is one list. It opens on
   General every time.
 - **HD images are loaded ahead, and the map waits for them** (2026-10-13; only with the HD
   image pack): an image the pack holds in HD is never drawn as its
@@ -531,7 +538,7 @@ Options switch unless noted.
   drawString puts the cell's top (Font::drawGameText). Widths are the TrueType font's.
 - **The game's text is in TrueType fonts:** with Options' Original Style Fonts (on by default)
   NoX Core's Nox-style fonts (fonts/ beside the program: the game's letters on its 9- and 15-row
-  grid, drawn smooth with Use HD Images), off Caudex Bold, with Noto Sans for the characters a face
+  grid, drawn smooth with the HD images), off Caudex Bold, with Noto Sans for the characters a face
   lacks (text.hpp, font_choice.hpp). Revert: none (the game's bitmap fonts aren't drawn).
 - **Russian fan translations are read as real Cyrillic:** their nox.csf stores each letter's
   Windows-1251 byte as the code point (U+00C0-U+00FF) and their .fnt files draw Cyrillic there; the
@@ -761,7 +768,11 @@ each identified client where those it knows are (MSG_NOXCPP_SUBSTEP 0xF2: the su
 the objects' net codes and positions, unreliable), which noxsdl blends in at frame + k/m. One
 goes every substep, the header alone when nothing it knows moved, so the client's clock keeps the
 rate (Smooth Network then waits about half a frame, not one and a half: measured 17-21 ms at
-120 Hz against 49 ms at 30, hosting locally). Every game noxsdl hosts (solo and Solo
+120 Hz against 49 ms at 30, hosting locally). A client of level 20 or
+above is told these places with their fractions (16ths of a unit: a byte more a record), and with each frame's
+update its own unit's and those the update moved: drawn from whole units, a walk wobbled to either
+side of its line and a stop was pulled onto the unit. The rules on both sides go by the whole units
+as ever, and a stock client's bytes are the stock server's. Every game noxsdl hosts (solo and Solo
 Quest too) runs at the setting, 60 unless it's changed.
 noxsdl's own host runs on its own thread (LocalHost: each millisecond, the substeps as they're
 due): at 60 fps a 120 Hz host had sent its substeps in pairs every 16.7 ms; now about every
@@ -1115,6 +1126,20 @@ The decisions are in `noxsdl/src/menu_rules.hpp`.
   window and the server disagreed. The window's order is only where things sit in the grid.
 - **Revert:** in `writeInventory`, take the window's order whenever its count matches and fail the
   section on a code not held.
+
+### VD-102: The cloak is always drawn over the other armour
+
+- **Stock:** facing down-left, down or down-right (AnimDirs 6-8), the cloak is drawn first, under
+  the other armour, except in RUN, AXE_STRIKE, HAMMER_STRIKE and RAISE_SHIELD. Otherwise it's drawn
+  after the other armour.
+- **Ours (`playerLayers`, noxsdl/src/player_art.cpp):** for players and NPCs, the cloak is always drawn
+  after the other armour, in every animation and direction. Shields keep their usual place: facing
+  AnimDirs 0, 3, 6 or 7 a shield is drawn after the cloak. Weapons keep their order too.
+- **Why:** an original bug (original_bugs.md, OB-453): under the other armour, a tunic, breastplate or
+  robe hid the cloak's collar.
+- **Revert:** in `playerLayers`, draw the cloak before the armour loop when facing AnimDirs 6-8 and
+  `order` isn't RUN (6), AXE_STRIKE (35), HAMMER_STRIKE (39) or RAISE_SHIELD (40), and skip the
+  later drawing of the cloak in that case.
 
 ## Sound (no effect on the wire)
 
@@ -2676,3 +2701,75 @@ The engine's logic is the exe's; these are where the output differs.
   original's pictures, and every other weapon, are drawn in the stock order.
 - **Why:** the bow stays whole.
 - **Revert:** leave out `bowOver` in `playerLayers`.
+
+### VD-96: An Oblivion staff saved without its enchantments gets them back
+
+- **Stock:** the Heart of Oblivion and the Oblivion Wierdling are enchanted as they are made, and a save
+  or map names an item's enchantments, so a staff loads with exactly what was saved.
+- **Ours (`readObject`, world.cpp):** either staff loaded with no enchantment at all is given its own.
+  One with any enchantment keeps what it has.
+- **Why:** builds up to 1.0.3 made them without, and characters were saved that way.
+- **Revert:** leave out the `enchantOblivionStaff` call in `readObject`. Meant to go by itself: only for a while,
+  until those characters have been loaded once (from 2027-01-09 on).
+
+### VD-97: A sentry that doesn't turn points at its start as a saved game loads
+
+- **Stock:** a save has a sentry's angle for now, and it loads with exactly that.
+- **Ours (`readObject`, world.cpp):** in a saved game's copy, one whose turn speed is 0 is pointed at its start.
+  A turning one, and a map's own, keep the angle the file has.
+- **Why:** builds before 2026-12-25-5 aimed such sentries due east, and games were saved that way.
+- **Revert:** leave out the `switchToSolo` check in `readObject`. Meant to go by itself: only for a while,
+  until those saves have been loaded once (from 2027-01-09 on).
+
+### VD-98: A chest puts nothing right at a wall (#137)
+
+- **Stock:** a chest lays what it holds on three spots on its side (a crypt chest, which has no facing: the
+  opener's side). It only asks whether a wall cuts off the way to a spot. One that ends right at a wall is
+  taken, and the item lies half in or behind it.
+- **Ours (`chestDrop`, collide.cpp):** a spot with less than an item's room (10) to a wall counts as cut off
+  too: the item is at the opener's feet, as the game does it for the others.
+- **Why:** a potion in War04b's crypt lay behind the wall.
+- **Revert:** leave out `room` in `chestDrop`.
+
+### VD-99: The quiver is seen on the back
+
+- **Stock:** a player's or NPC's worn quiver has pictures, but the draw of the worn weapons starts after it: it's
+  never seen.
+- **Ours (`playerLayers`, player_art.cpp):** it's drawn, over the clothes when the back or a side is seen, else
+  right after the body. Under a cloak it isn't. In the 3D view it hangs on the back in every action; in 2D it's
+  missing in the actions the game has no picture of it for, unless the HD animations' pack has one by name
+  (`packQuiver`; pack_export.hpp says how they go in).
+- **Why:** one sees who is out with a bow, and the pictures are the game's own.
+- **Revert:** leave out the two `showsQuiver` parts in `playerLayers` and `quiverMaterials`.
+
+### VD-100: The scoreboard has one page more, Match Stats
+
+- **Stock:** F9 goes through the board's own pages (the full board, the teams, the top three) and off again. They
+  show each player's score, class and ping. In a solo game F9 does nothing.
+- **Ours (`match_stats.cpp`, `match_stats_page.cpp`, `rank_pages.hpp`):** a NoX Core server also counts what each
+  player did in the match: kills, assists, deaths, damage done and taken, health given back, and what the mode is
+  about (flags captured and brought home, goals, monsters, the time with a flag, the ball or the crown). A NoX Core
+  client shows it as one more page, last before off. The end of a match of players against each other opens it by
+  itself, and F9 goes on from it to the full board and round as ever; the next map puts back the page that was up
+  before. It says who won, or that nobody did, in the place of the original's picture of a victory or defeat, which
+  shows on the other pages. At any other end, and on a server that doesn't send the numbers, the board opens as it
+  did. The board's own pages are as they were. In a solo game or the campaign, which have none, F9 shows this one
+  alone. While it is up, a vote for the next map keeps to its small row at the top and the page stays below it.
+- **What counts:** health really lost, so not what armour or a shield kept off, nor more than was left. What a
+  player's creatures, missiles, traps, fires and poison do is the player's. Harm to oneself or a team mate counts
+  as taken, not as done. Assists are those the kill feed names, but for a team mate of the one who died. Healed is
+  what a spell, potion, food or a vampiric blow gave back to oneself or a friend. The numbers start afresh with
+  each map, except in the campaign.
+- **Why:** players wanted to see more of a match than its score, and to see it when it ends.
+- **No change to the game:** nothing in it reads the numbers. The original's players, and NoX Core clients from
+  before it (client level 20 and below), are sent nothing.
+- **Revert:** leave out `statsFrame` and `sendStatsTo` in `GameHost`; without the numbers there is no such page. For the
+  original board at a match's end alone: `RankPages::matchOver` without its `stats`.
+
+### VD-101: The copper sword a warrior starts the campaign with is copper at once
+- **What differs:** the sword in hand, in the 2D and 3D views and on the inventory's figure, has its copper blade from
+  the start. In the original it is plain steel there until it is put away and taken out again, while its picture in the
+  inventory is copper all along.
+- **Why:** the original's client loses the sword's material when it dresses the player (OB-171).
+- **No change to the game:** the sword is the same one, and nothing else is told or sent.
+- **Revert:** `client::World::resetOutfit` with `{material1, 0xFF, 0xFF, 0xFF}`.

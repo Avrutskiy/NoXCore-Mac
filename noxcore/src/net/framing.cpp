@@ -91,8 +91,8 @@ std::size_t messageSize(std::span<const std::uint8_t> data, Direction dir, const
     }
     case Op::MapSendPacket:
         return data.size() >= 6 ? fits(data, 6 + std::size_t{u16At(data, 4)}) : 0;
-    case Op::NoxcppSubstep: // (noxcpp's: k, m, count, u16 frame, then 6 bytes an object)
-        return data.size() >= 6 ? fits(data, 6 + 6 * std::size_t{data[3]}) : 0;
+    case Op::NoxcppSubstep: // (noxcpp's: k, m, count, u16 frame, then 6 bytes an object, 7 or 3 with fractions)
+        return data.size() >= 6 ? fits(data, 6 + substepRecordSize(data[1], data[2]) * std::size_t{data[3]}) : 0;
     case Op::NoxcppMapVote: // (noxcpp's: sub, u16 the rest's length)
     case Op::NoxcppModeF4:
     case Op::NoxcppModeF5:
@@ -100,6 +100,7 @@ std::size_t messageSize(std::span<const std::uint8_t> data, Direction dir, const
     case Op::NoxcppCoop:
     case Op::NoxcppModeUi:
     case Op::NoxcppGameData:
+    case Op::NoxcppMatchStats:
         return data.size() >= 4 ? fits(data, 4 + std::size_t{u16At(data, 2)}) : 0;
     case Op::SeqImportant:
         return data.size() >= 4 ? fits(data, 4 + std::size_t{data[3]}) : 0;

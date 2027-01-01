@@ -418,6 +418,7 @@ void WeatherFx::simulate(float dt, const Camera& camera)
 Rgb WeatherFx::ambient(Rgb base, bool shadows)
 {
     flashLight_.reset();
+    fair_ = base;
     if (level_ == Level::Off || !active()) {
         brightness_ = static_cast<float>(std::max({base[0], base[1], base[2]})) / 255.0f;
         return base;
@@ -535,6 +536,15 @@ void WeatherFx::flush(SDL_Renderer* renderer, int shape, float z, float w)
     indices_.clear();
 }
 
+float WeatherFx::dust() const
+{
+    if (level_ == Level::Off) {
+        return 0;
+    }
+    const float wet = std::clamp(mix_.rain, 0.0f, 1.0f);
+    return std::clamp(std::hypot(mix_.windX, mix_.windY) * gust_, 0.0f, 1.2f) * (1 - 0.8f * std::min(1.0f, wet + mix_.snow));
+}
+
 void WeatherFx::draw(SDL_Renderer* renderer, const Camera& camera, bool lit, const SightMap* sight, SDL_Texture* airLight, Rgb mapLight)
 {
     airLight_ = airLight;
@@ -607,8 +617,7 @@ void WeatherFx::draw(SDL_Renderer* renderer, const Camera& camera, bool lit, con
         const float len = std::max(std::hypot(dirX, dirY), 1e-4f);
         flush(renderer, 4, dirX / len, dirY / len);
     };
-    const float windSpeed = std::hypot(mix_.windX, mix_.windY);
-    const float dustAmount = std::clamp(windSpeed * gust_, 0.0f, 1.2f) * (1 - 0.8f * std::min(1.0f, wet + mix_.snow));
+    const float dustAmount = dust();
     if (dustAmount > 0.02f) {
         sheet(colour(0.9f * dustLight, 0.82f * dustLight, 0.66f * dustLight, dustAmount * 0.08f), mix_.windX, mix_.windY);
     }

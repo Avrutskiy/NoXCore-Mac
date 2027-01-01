@@ -327,6 +327,10 @@ Drawable& World::upsert(std::uint16_t netCode, std::uint16_t typeId, std::int32_
     // An update takes back a word of shadows and its pending expiry (the marks it set stay).
     d.fade.told = false;
     d.fade.expireAt = 0;
+    // (Its fractions stay while it's told the same whole place: at rest where it stopped.)
+    if (x != d.x || y != d.y) {
+        d.parts = 0;
+    }
     d.x = x;
     d.y = y;
     if (!created && (x != d.prevX || y != d.prevY)) {
@@ -643,9 +647,16 @@ void World::apply(std::span<const std::uint8_t> m, std::uint32_t frame)
     case Op::UseMap:
         game_.mapName = asciiAt(m, 1, 32);
         game_.mapCrc = u32At(m, 33);
+        // The players' figures outlast the map in the game, their enchantments with them: the server doesn't
+        // report those anew. Ours are made again as they come into view, so they're kept for then.
+        early_.clear();
+        for (const auto& [nc, d] : drawables_) {
+            if (d.buffs != 0 && players_.contains(nc)) {
+                keepEarly(nc).buffs = d.buffs;
+            }
+        }
         drawables_.clear();
         expiring_.clear();
-        early_.clear();
         game_.destroyedWalls.clear();
         game_.openWalls.clear();
         game_.closedWalls.clear();
@@ -663,6 +674,7 @@ void World::apply(std::span<const std::uint8_t> m, std::uint32_t frame)
         ++game_.wallsVersion;
         game_.flags.clear();
         game_.over = false; // (CliNet_OnPacket case 0x2B: Game_ClearFlags(8))
+        matchStats_.clear(); // (noxcpp: a server that has them sends them anew)
         // (noxcpp: a new map's players are alive, so a death heard before it is forgotten. A
         // solo game's death loads its save without a MSG_PLAYER_RESPAWN, and noxsdl, which reads
         // this flag for "in play", kept every spell dark and offered no pickup, use or talk hand.
@@ -695,6 +707,7 @@ void World::apply(std::span<const std::uint8_t> m, std::uint32_t frame)
     case Op::PlayerQuit: {
         const std::uint16_t nc = u16At(m, 1);
         players_.erase(nc);
+        matchStats_.forget(nc);
         for (auto& [_, t] : teams_) {
             t.members.erase(nc);
         }
@@ -848,6 +861,9 @@ void World::apply(std::span<const std::uint8_t> m, std::uint32_t frame)
         }
         break;
     }
+    case Op::NoxcppMatchStats:
+        matchStats_.read(m);
+        break;
     case Op::MusicEvent:
         queueAudio({frame, AudioCue::Kind::Music, m[1], m[2], 0});
         break;
@@ -1853,10 +1869,8 @@ void World::resetOutfit(PlayerEntry& p, std::uint8_t itemMask)
                 weapon(0x100, none); // Sword (no mask test)
             }
         } else if (itemMask & 0x20) {
-            // Sword: the exe writes ArmorQuality1 and then Material1 into the same first byte
-            // (an original bug); the server's has both.
-            (void)armorQuality1;
-            weapon(0x100, {material1, 0xFF, 0xFF, 0xFF});
+            // Sword, of copper as the server's ((noxcpp) the original's client loses its material: VD-101).
+            weapon(0x100, {armorQuality1, material1, 0xFF, 0xFF});
         }
         break;
     case 2: // conjurer

@@ -903,7 +903,7 @@ bool Spells::cast(std::uint32_t spell, ServerObject& caster, ServerObject* targe
         if (!target) {
             return false;
         }
-        Fight{world, rng, frame, &things, modifiers}.applyPoison(*target, power, power);
+        Fight{world, rng, frame, &things, modifiers}.applyPoison(*target, power, power, &caster);
         noted();
         return true;
     }
@@ -924,6 +924,8 @@ bool Spells::cast(std::uint32_t spell, ServerObject& caster, ServerObject* targe
             return false;
         }
         if (target->maxHealth != 0) {
+            Fight fight{world, rng, frame, &things, modifiers};
+            countHealed(fight, &caster, *target, target->maxHealth - target->health);
             target->health = target->maxHealth;
             playSound(world, 0x2F2, *target);
             target->touch();
@@ -1014,7 +1016,7 @@ bool Spells::cast(std::uint32_t spell, ServerObject& caster, ServerObject* targe
             return false; // (nothing to heal on itself: its mana back)
         }
         const int amount = static_cast<int>(world.number("LesserHealAmount")); // (x the class's 1.0)
-        adjustHealth(world, *target, amount);
+        addHealth(*target, amount, &caster);
         ownSound(*target, 1);
         return true;
     }
@@ -1888,6 +1890,30 @@ void cancelLastingSpells(World& world, std::uint32_t spell, const ServerObject& 
     }
 }
 
+void cancelSpellsForMapChange(World& world)
+{
+    // (mapSwitchLevel's first step.)
+    const bool solo = (world.gameFlags & GameFlag::Solo) != 0;
+    for (DurationSpell& s : world.durationSpells()) {
+        const ServerObject* t = s.target ? world.byExtent(s.target) : nullptr;
+        if (!solo || !t || !(t->classes & oc::Player)) {
+            cancelDurationSpell(world, s);
+        }
+    }
+}
+
+void Spells::finishCancelled()
+{
+    auto& list = world.durationSpells();
+    for (auto it = list.begin(); it != list.end();) {
+        const auto next = std::next(it);
+        if (it->cancelled) {
+            finishLasting(it);
+        }
+        it = next;
+    }
+}
+
 void Spells::updateLasting()
 {
     // spellCastByPlayer.
@@ -2023,7 +2049,8 @@ int Spells::lastingStart(DurationSpell& s)
                 k->direction = static_cast<std::uint16_t>(d);
                 const auto [vx, vy] = directionVector(static_cast<std::uint8_t>(d));
                 k->vx = vx * 4.0f;
-                k->vy = vy * 4.0f; // (and its Float28, 0)
+                k->vy = vy * 4.0f;
+                k->drag = 0; // (Float28: no friction, so the ring goes out as far as it's seen to)
             }
         }
         pointFx(0xA0, fx, fy);
@@ -2204,7 +2231,7 @@ int Spells::lastingStart(DurationSpell& s)
         }
         // A glyph's (or one whose caster's gone): 20 at once to the nearest, and done.
         if (ServerObject* t = searchTarget(world, at, nullptr, flags, 400.0f, 1, nullptr)) {
-            addHealth(*t, 20);
+            addHealth(*t, 20, caster);
         }
         return 1;
     }
@@ -3022,9 +3049,10 @@ int Spells::chainLightning(DurationSpell& s, ServerObject* caster)
     return 0;
 }
 
-void Spells::addHealth(ServerObject& t, int amount)
+void Spells::addHealth(ServerObject& t, int amount, ServerObject* healer)
 {
-    adjustHealth(world, t, amount); // (unitAdjustHP)
+    Fight fight{world, rng, frame, &things, modifiers};
+    countHealed(fight, healer, t, adjustHealth(world, t, amount)); // (unitAdjustHP)
 }
 
 void Spells::pointFx(std::uint8_t op, float x, float y)
@@ -3321,7 +3349,7 @@ int Spells::lastingGreaterHeal(DurationSpell& s, ServerObject* caster, ServerObj
     // caster's class health multiplier, 1).
     static constexpr float kHeal[6] = {0, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f};
     const int whole = wholePoints(s, kHeal[std::clamp(s.power, 0, 5)]);
-    addHealth(*target, whole);
+    addHealth(*target, whole, caster);
     addMana(*caster, -1);
     return 0;
 }

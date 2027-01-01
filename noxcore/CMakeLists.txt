@@ -100,6 +100,7 @@ add_library(noxcore
     src/net/framing.cpp
     src/net/fx.cpp
     src/net/game_data_proto.cpp
+    src/net/match_stats.cpp
     src/net/messages.cpp
     src/net/player_input.cpp
     src/net/tcp_socket.cpp
@@ -137,6 +138,7 @@ add_library(noxcore
     src/server/map_cycle.cpp
     src/server/map_send.cpp
     src/server/map_vote.cpp
+    src/server/match_stats.cpp
     src/server/map_state.cpp
     src/server/mode_data.cpp
     src/server/mode_maps.cpp
@@ -195,7 +197,9 @@ add_library(noxcore
     src/things/spell_ids.cpp
     src/things/thing_db.cpp
     src/video/catalog.cpp
+    src/video/bc7_quick.cpp
     src/video/image_pack.cpp
+    src/video/motion_map.cpp
     src/video/image_source.cpp
     src/video/nxz.cpp
     src/video/shadow_pack.cpp
@@ -240,8 +244,11 @@ foreach(doc IN ITEMS script/builtin_docs.txt:kBuiltinDocsText script/builtin_usa
 endforeach()
 
 target_include_directories(noxcore PUBLIC include)
+nox_exact_maths(noxcore)
 target_compile_features(noxcore PUBLIC cxx_std_20)
-target_compile_definitions(noxcore PRIVATE NOXCORE_VERSION="${PROJECT_VERSION}")
+# (1.1.0 is told as 1.1.)
+string(REGEX REPLACE "^([0-9]+\\.[0-9]+)\\.0$" "\\1" NOXCORE_SHOWN_VERSION "${PROJECT_VERSION}")
+target_compile_definitions(noxcore PRIVATE NOXCORE_VERSION="${NOXCORE_SHOWN_VERSION}")
 target_link_libraries(noxcore PRIVATE nox_warnings libzstd_static)
 target_include_directories(noxcore PRIVATE "${zstd_SOURCE_DIR}/lib")
 target_include_directories(noxcore SYSTEM PRIVATE "${dr_mp3_SOURCE_DIR}")

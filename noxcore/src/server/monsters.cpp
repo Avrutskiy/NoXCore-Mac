@@ -1872,11 +1872,50 @@ bool Monsters::reactToHurt(ServerObject& o)
 
 bool Monsters::chaseSound(ServerObject& o)
 {
-    // A sound heard within 3 s. (Going to it, the path finder's check and the
-    // hearing itself: with the hearing.)
+    // A sound heard within 3 s. One made on lava (but for the fireproof), or where it couldn't stand,
+    // is let go. In sight of the place already (doors shut, near windows open) it only looks; else it goes
+    // there, while that's safe and it isn't stuck, sees no enemy and hears nothing new.
+    World& world = fight.world;
     auto& m = *o.monster;
     if (m.heard == 0 || 90u <= fight.frame - m.heardAt) {
         return false;
+    }
+    if (((o.subclasses & 0x400u) || world.floorAt(m.heardX, m.heardY) != 6) && freeAt(world, o, m.heardX, m.heardY, fight.rng)) {
+        if (world.traceRay(o.x, o.y, m.heardX, m.heardY, Trace::Doors | Trace::NearWindows)) {
+            lookAtSound(o);
+        } else {
+            push(o, dep::NoInterestingSound);
+            push(o, dep::NoVisibleEnemy);
+            push(o, dep::NotFrustrated);
+            if (Item* it = push(o, dep::LocationIsSafe)) {
+                it->args[0] = bitsOf(m.heardX);
+                it->args[1] = bitsOf(m.heardY);
+            }
+            if (Item* it = push(o, MonsterAction::MoveTo)) {
+                it->args[0] = bitsOf(m.heardX);
+                it->args[1] = bitsOf(m.heardY);
+                it->args[2] = 0;
+            }
+        }
+    }
+    m.heard = 0;
+    return true;
+}
+
+bool Monsters::lookAtSound(ServerObject& o)
+{
+    auto& m = *o.monster;
+    if (m.heard == 0 || 90u <= fight.frame - m.heardAt) {
+        return false;
+    }
+    push(o, dep::NoInterestingSound);
+    push(o, dep::NoVisibleEnemy);
+    if (Item* it = push(o, MonsterAction::Wait)) {
+        it->args[0] = fight.frame + static_cast<std::uint32_t>(nox::util::uniform_int_distribution<int>(30, 60)(fight.rng));
+    }
+    if (Item* it = push(o, MonsterAction::FaceLocation)) {
+        it->args[0] = bitsOf(m.heardX);
+        it->args[1] = bitsOf(m.heardY);
     }
     m.heard = 0;
     return true;
@@ -1994,17 +2033,7 @@ void Monsters::guard(ServerObject& o)
     if (!atWill(m)) {
         if (!isMimic(o)) {
             // A sound heard within 3 s: it looks that way a while.
-            if (m.heard != 0 && fight.frame - m.heardAt < 90u) {
-                push(o, dep::NoInterestingSound);
-                push(o, dep::NoVisibleEnemy);
-                if (Item* it = push(o, MonsterAction::Wait)) {
-                    it->args[0] = fight.frame + static_cast<std::uint32_t>(nox::util::uniform_int_distribution<int>(30, 60)(fight.rng));
-                }
-                if (Item* it = push(o, MonsterAction::FaceLocation)) {
-                    it->args[0] = bitsOf(m.heardX);
-                    it->args[1] = bitsOf(m.heardY);
-                }
-                m.heard = 0;
+            if (lookAtSound(o)) {
                 return;
             }
         }
@@ -2574,6 +2603,31 @@ void Monsters::randomWalk(ServerObject& o)
     stepSound(fight.world, fight.frame, o); // (monsterMoveAudio)
 }
 
+void Monsters::confused(ServerObject& o)
+{
+    // 15 times in 101 it lashes out: a blow, or a shot at the point ahead of it (either as likely when it has
+    // both; the shot's distance is the original's). Else it walks at random.
+    const auto roll = [&] { return nox::util::uniform_int_distribution<int>(0, 100)(fight.rng); };
+    if (15 <= roll()) {
+        randomWalk(o);
+        return;
+    }
+    const bool shoots = canShoot(o);
+    if (canMelee(o) && (!shoots || roll() < 50)) {
+        push(o, MonsterAction::MeleeAttack);
+        return;
+    }
+    if (!shoots) {
+        return;
+    }
+    if (Item* it = push(o, MonsterAction::MissileAttack)) {
+        const auto [vx, vy] = directionVector(o.direction);
+        it->args[0] = bitsOf((X87(vx) * 10.0f + o.x).f());
+        it->args[1] = bitsOf((X87(vy) * 10.0f + o.y).f());
+        it->args[2] = 0;
+    }
+}
+
 namespace {
 
 /// A ROAM's history: the waypoint at the next of 16 places,
@@ -2798,7 +2852,7 @@ bool Monsters::strike(ServerObject& o)
     // Its poison: its chance in 100, then the poison itself.
     const auto poisons = [&](ServerObject& t) {
         return def.poisonChance != 0 && nox::util::uniform_int_distribution<int>(1, 100)(fight.rng) <= def.poisonChance &&
-               fight.applyPoison(t, def.poisonStrength, def.poisonMax);
+               fight.applyPoison(t, def.poisonStrength, def.poisonMax, &o);
     };
     const auto blow = [&](ServerObject& t) {
         fight.damage(t, &o, o.extent, def.meleeDamage, def.meleeDamageType, HitCause::Blow);
@@ -3429,8 +3483,8 @@ bool Monsters::castOffensive(ServerObject& o, ServerObject& enemy)
 bool Monsters::castHold(ServerObject& o, ServerObject& enemy)
 {
     // mobCastRelated2: one at random; a summons (spells 0x4B-0x72) only while it
-    // isn't summoning already and has room (checkSummonedCreaturesLimit: with the
-    // summons; none for now), else another draw (none at all when every one's a summons).
+    // isn't summoning already and has room (checkSummonedCreaturesLimit), else
+    // another draw (none at all when every one's a summons).
     auto& m = *o.monster;
     if (!mayCast(o, m.spellAt[3], fight.frame)) {
         return false;
@@ -3443,7 +3497,10 @@ bool Monsters::castHold(ServerObject& o, ServerObject& enemy)
     const bool all = std::all_of(list.begin(), list.end(), summons);
     for (;;) {
         const std::uint32_t s = list[static_cast<std::size_t>(nox::util::uniform_int_distribution<int>(0, static_cast<int>(list.size()) - 1)(fight.rng))];
-        if (!summons(s)) {
+        const auto summoning = [&] {
+            return std::ranges::any_of(fight.world.durationSpells(), [&](const DurationSpell& d) { return summons(d.spell) && d.caster == o.extent; });
+        };
+        if (!summons(s) || (!summoning() && fight.things && roomFor(fight.world, *fight.things, o, static_cast<int>(s) - 0x4A))) {
             castAt(o, s, enemy);
             m.spellAt[3] = fight.frame + static_cast<std::uint32_t>(nox::util::uniform_int_distribution<int>(m.spellDelays[6], m.spellDelays[7])(fight.rng));
             return true;
@@ -3964,6 +4021,9 @@ void Monsters::act(ServerObject& o, int action)
         break;
     case MonsterAction::RandomWalk:
         randomWalk(o);
+        break;
+    case MonsterAction::Confused:
+        confused(o);
         break;
     case MonsterAction::MissileAttack:
         shoot(o);

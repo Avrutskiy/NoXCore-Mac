@@ -5463,6 +5463,54 @@ title_next = Vote for the next map
 votes[one] = {n} vote
 votes[other] = {n} votes
 
+[game.match_stats]
+assists = Assists
+assists_what[one] = {n} assist
+assists_what[other] = {n} assists
+ball_time = {time} with the ball
+best_helper = Best Helper
+best_helper_what[one] = {n} assist, {healed} healed
+best_helper_what[other] = {n} assists, {healed} healed
+captures = Captures
+carried = Carried
+crowned = Crowned
+damage_done = Damage Done
+damage_taken = Damage Taken
+deaths = Deaths
+flag_runner = Flag Runner
+flag_runner_what[one] = {n} capture, {time} with the flag
+flag_runner_what[other] = {n} captures, {time} with the flag
+flag_time = {time} with the flag
+goals = Goals
+healed = Healed
+kills = Kills
+longest_reign = Longest Reign
+longest_reign_what = {time} with the crown
+monsters = Monsters
+most_damage = Most Damage
+most_damage_what = {amount} done
+most_healed = Most Healed
+most_healed_what = {amount} healed
+most_kills = Most Kills
+most_kills_what[one] = {n} kill
+most_kills_what[other] = {n} kills
+most_monsters = Monster Slayer
+most_monsters_what[one] = {n} monster killed
+most_monsters_what[other] = {n} monsters killed
+next_page = {key}: next page
+over = match over
+returns = Returns
+score = Score
+team_total = Team
+team_won = {team} team has won this round!
+thousands = ,
+time_left = time left {time}
+title = Match Stats
+top_scorer = Top Scorer
+top_scorer_what[one] = {n} goal, {time} with the ball
+top_scorer_what[other] = {n} goals, {time} with the ball
+with_ball = With Ball
+
 [game.pad.button]
 bottom = Bottom button
 circle = Circle
@@ -5504,6 +5552,12 @@ trap_set = Trap Set {n}
 [input]
 noxcore_section = NoX Core
 replay_keep = Keep This Game's Replay
+view3d_back = Walk Back
+view3d_forward = Walk Forward
+view3d_left = Walk Left
+view3d_right = Walk Right
+view3d_section = 3D View
+view3d_toggle = 3D View On/Off
 
 [input_mode]
 controller = Controller
@@ -5868,6 +5922,7 @@ stage = Stage {n}
 [options]
 ambient_light = Ambient Light {percent}%
 controller = Controller
+field_of_view = 3D View {degrees}°
 interface_size = HUD x{size}
 language = Language
 language_restart = Takes effect on restart
@@ -5876,12 +5931,26 @@ mouse_speed_3d = 3D Mouse x{speed}
 shadow_darkness = Shadows {percent}%
 text_size = Text x{size}
 
+[options.animations]
+fps30 = 30 FPS
+fps60 = 60 FPS
+off = Off
+
+[options.art]
+animations_only = HD Animations Only
+everything = Upscaled Everything
+images = Upscaled Images
+models = 3D Everything
+original = Original Art
+
 [options.display]
 fullscreen = Fullscreen
 fullscreen_windowed = Fullscreen Windowed
 windowed = Windowed
 
 [options.label]
+animations = Smooth Animations
+art = Art
 display = Display
 lighting = Lighting
 smoothing = Smoothing
@@ -5905,8 +5974,6 @@ bounced_light = Bounced Light
 colour_blind = Colour-Blind Colours
 exact_maths = Exact Original Maths
 frame_rate = Frame Rate
-hd_animations = Use HD Animations
-hd_images = Use HD Images
 hd_spell_fx = HD FX
 kill_feed = Kill Feed
 light_in_air = Light in the Air
@@ -5928,6 +5995,15 @@ more = More
 
 [options.tip]
 ambient_light = The map's own light, away from its lamps and fires, with\nDynamic Shadows: from 20% of it to all of it.\n+ Darker: lights, spells and shadows stand out more.\n- Darker: harder to see what's away from a light.\n- Greyed with Auto Ambient on, and without Dynamic Shadows.
+animations = Pictures between those of the HD animations: everyone moves\nmore smoothly, just as fast as before.\n- Needs the HD animations.
+animations_fps30 = 30 FPS: moves drawn at 30 pictures a second.
+animations_fps60 = 60 FPS: moves drawn at 60 pictures a second, sword strikes\ntoo.\n- A little more work for the processor.
+animations_off = Off: as many pictures per move as the original game.
+art = The art the game is drawn with: the original's, or that of the\npacks installed, beside noxcore.exe or in the game folder.\n- Greyed without the HD image pack (video_hd.nxp) or the\n  HD animation pack (video_hd_animations.nxp).
+art_everything = Upscaled Everything: the characters from the HD animation pack too.\n- More memory for the graphics card.
+art_images = Upscaled Images: the world, items and menus from the HD image pack.\nCharacters move as in the original.
+art_models = 3D Everything: the world and everyone in it as 3D models, seen from\nabove as always. What has no model keeps the best pictures there are.\n- More work for the graphics card.
+art_original = Original Art: every picture as the original has it.
 auto_ambient = Darkens bright places, most where there are lamps and\nfires to see by, and leaves dark ones as they are.\nUsed instead of the Ambient Light slider.\n+ Lights, spells and shadows stand out on every map.\n- Harder to see what's away from a light.\n- Greyed without Dynamic Shadows.
 bloom = A soft glow round bright effects and lights.\n+ Spells and fire look brighter.\n- A little more work for the graphics card.
 bounced_light = Light goes on from the floor it falls on, round corners,\nin that floor's colours.\n- Greyed without Dynamic Shadows.
@@ -5937,11 +6013,10 @@ display_fullscreen = Fullscreen: the screen is the game's alone, at your\ndeskto
 display_fullscreen_windowed = Fullscreen Windowed: a borderless window the size of the screen.\n+ Alt+Tab is instant.\n- The desktop's compositor stays on.
 display_windowed = Windowed: a window you can move and resize.
 exact_maths = Rounds the game's maths exactly as the original game did.\nOff, damage after armour, potion healing, carry capacity,\nexperience and wear can differ by a point now and then, and\nmovement, missile paths and sight edges very slightly.\n+ For campaign and map-script players who want the\n  original's exact behaviour.\nFor games you host and solo or campaign play, not games you join.\nTakes effect from the next game.
+field_of_view = How wide the 3D view sees, in degrees.\nWider: more of what's beside you, but it all looks smaller.\n- Only with the 3D view on.
 frame_rate = The frame rate and frame time in the top right\n(with Smooth Motion, its delay too).
-hd_animations = Characters from the HD animation pack (video_hd_animations.nxp),\nwith or without the HD images.\n- Greyed without the pack.
-hd_images = Images from the HD image pack (video_hd.nxp) where it has them.\n- Greyed without a pack.
 hd_spell_fx = Spells drawn anew in place of the original's sprites:\nthe poison cloud as soft billowing clouds and Force Field\nas a glass barrier, smooth at your screen's resolution.\nWater as a moving surface over the original's murk, with\nripples where things wade and splashes where they land.\n+ Detailed spell effects and water at any zoom.\n- Off: the original's sprites and water.\nSparks, rays and glows are Smooth Spell FX (on the General page).
-interface_size = The game's HUD and windows larger (the bars, the inventory,\nthe book, shops and dialogs), as far as the original's\nsmallest screen still fits your window, so nothing is cut off.\nThe menus fill the window already.
+interface_size = The size of the game's HUD and windows (the bars, the inventory,\nthe book, shops and dialogs). They grow as far as the original's\nsmallest screen still fits your window, so nothing is cut off.\nThe menus fill the window already.
 kill_feed = Who killed whom and with what, centred at the top of the\nscreen for a few seconds, as the original shows it.\nOff: in the console only.
 language = The language of NoX Core's text and of the game's,\nfrom the next start.
 light_in_air = Low mist and drifting dust, seen where a light\ncatches them.\n- Greyed without Dynamic Shadows.
@@ -5951,7 +6026,7 @@ lighting_pixel = Pixel Light: lights shade every pixel.\n+ Smooth lighting with 
 lighting_shadows = Dynamic Shadows: Pixel Light, but walls and doors stop it,\nand objects and creatures cast shadows in it.\n+ Shadows turn and stretch as lights and creatures move.\n- Some places are darker than in the original.\n- More work for the graphics card.
 mouse_accel = Windows' pointer speed and acceleration (Enhance Pointer\nPrecision) on the mouse's raw movement.\nOff: the raw movement alone, one count a game pixel,\nas the original read it (at Mouse x1.00).
 mouse_speed = How fast the cursor moves: x0.25 to x3. At x1.00 one count\nof the mouse moves the cursor one pixel of the game's screen,\nas the original. The cursor stays in the window while the\ngame has the focus, as the original's did.
-original_fonts = The game's text in Nox-style fonts: the original's letters,\ndrawn smooth with Use HD Images.\nOff: Caudex, a book face, with Noto Sans for what it lacks.
+original_fonts = The game's text in Nox-style fonts: the original's letters,\ndrawn smooth with the HD images.\nOff: Caudex, a book face, with Noto Sans for what it lacks.
 record_games = Records every game you play (solo, hosted or joined) as a\nreplay, to watch again under Multiplay > Replays.\nThe last 20 are kept in the replays folder; mark one Keep\nthere (or press F8 in the game) to keep it for good.\nA replay shows what the game sent you: chat included.
 relief = Creatures, things, walls and floors lit pixel by pixel,\nfrom the side each light is on.\n- Greyed without Dynamic Shadows.
 richer_light = Flames shine warm and shade is cool, strong lights get\nbrighter than the art, and there's soft shade where\nthings and walls meet the floor.\n- Greyed without Dynamic Shadows.
@@ -6124,6 +6199,9 @@ hd_failed = The HD images didn't download: {why}\n\nThe ones you have are kept.
 hd_ready = The new HD images are ready. They're used from the next start.\n\nStart again now?
 installing = Putting the new files in place...
 later = Later
+models = New 3D models are available: {new} ({size} MB).\n\nDownload them now? They're used from the next start.
+models_failed = The 3D models didn't download: {why}\n\nThe ones you have are kept.
+models_ready = The new 3D models are ready. They're used from the next start.\n\nStart again now?
 no_space = not enough free disk space ({size} MB needed)
 now = Update Now
 program = A newer NoX Core is available: {new} (this one is {old}).\n\nUpdate now? It's downloaded and checked, then NoX Core starts again. Your saves, settings, HD images and your own mods are left as they are.
@@ -6135,6 +6213,7 @@ title = Update
 title_animations = HD Animations
 title_available = Update Available
 title_hd = HD Images
+title_models = 3D Models
 unpacking = Unpacking {name}: {done} MB
 
 [whatsnew]

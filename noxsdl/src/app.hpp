@@ -81,6 +81,7 @@
 #include "port_mapper.hpp"
 #include "quest_windows.hpp"
 #include "quit_menu.hpp"
+#include "match_stats_page.hpp"
 #include "rank_board.hpp"
 #include "replay_view.hpp"
 #include "screen_particles.hpp"
@@ -250,10 +251,8 @@ struct App {
     int weatherEffects = 0;
     /// The live game's script mode UI side (its weather: ScriptUiClient::weather); null: none.
     nox::modes::script::ScriptUiClient* scriptUi = nullptr;
-#ifndef NOX_NO_TEST_COMMANDS
-    /// The console's "weather KIND ...": drawn in place of the server's (tests); unset: the server's.
-    std::optional<nox::modes::script::weather::Told> weatherTest;
-#endif
+    /// The console's "weather KIND ...": drawn in place of the server's; unset: the server's.
+    std::optional<nox::modes::script::weather::Told> weatherHere;
     float bloomStrength = 0.2f;          ///< --bloom N
     std::unique_ptr<ThingArt> art;
     /// The types the scene names itself (live_scene.cpp: NewPlayer for NPCs, the skull and crown
@@ -468,6 +467,7 @@ struct App {
     std::string liveMap; ///< the map `view` shows in a live game
     std::string viewMap; ///< the map `view` shows, by file name (the HD preload's log)
     bool hdDecodeSync = false; ///< --hd-decode-sync: the pack's images decoded on the drawing thread (for comparison)
+    int smoothAnimations = 30;   ///< Options' Smooth Animations: how many pictures a second (60, 30, 0 the original's own)
     bool hdPlaceholders = false; ///< --hd-placeholders: the originals drawn till the HD images are in (for comparison)
     /// When the live map was loaded while it's held back for its HD images (0: not held).
     std::uint64_t mapHeldSinceMs = 0;
@@ -605,6 +605,7 @@ struct App {
     std::unique_ptr<ChatEntry> chat;        ///< typing a chat line (Chat / TeamChat)
     std::unique_ptr<MapDownload> mapDownload; ///< the map download screen (mapdnld.wnd)
     std::unique_ptr<RankBoard> rankBoard;     ///< the scoreboard (ToggleRank, F9)
+    std::unique_ptr<MatchStatsPage> matchStatsPage; ///< noxcpp's last page of it
     std::unique_ptr<MapThumbnails> mapPictures; ///< the map vote's candidates drawn from above
     std::unique_ptr<MapVoteWindow> mapVote;     ///< noxcpp's map vote
     std::unique_ptr<Console> console;      ///< the console (F1)
@@ -727,13 +728,17 @@ struct App {
     std::uint64_t pacedAtMs = 0;     ///< and when
     bool predictMovement = false; ///< --predict-movement (an experiment; runs only with smoothMotion)
     int otherUnits = 0; ///< --other-units: 0 smooth, 1 newest, 2 ahead (Interpolator::Others; an experiment)
-    /// The HD image pack Options' Use HD Images draws from (empty: none found): --image-pack, else
+    /// The HD image pack Options' Art box draws from (empty: none found): --image-pack, else
     /// video_hd.nxp beside noxcore.exe, else in the game folder.
     std::filesystem::path imagePack;
-    /// The same for the HD animations, a pack of their own laid over it (Use HD Animations):
+    /// The same for the HD animations, a pack of their own laid over it (Upscaled Everything):
     /// --animation-pack, else video_hd_animations.nxp in the same places.
     std::filesystem::path animationPack;
+    /// The Art box's switches as the player set them, their packs there or not (noxcore.cfg keeps them).
+    artchoice::Packs artWished;
+    artchoice::Packs artTried; ///< those of them the pictures were last made by (a pack that can't be read isn't tried again)
     bool hdPlayerArt = false; ///< it's in use (remakePictures): PlayerLook::hdArt
+    PackQuiver packQuiver;    ///< its quivers the game has no images of (PlayerLook::packQuiver)
     ShadowSetup shadowSetup; ///< the masks dynamic shadows take the painted shadows out by
     std::uint64_t fpsSince = 0; ///< SDL_GetTicks() when the current count started
     int fpsFrames = 0;
@@ -769,10 +774,12 @@ struct App {
     };
     std::unordered_map<std::uint16_t, BoulderPick> boulderRolls;
     /// Live: how each creature that looks around as it stands holds its head, stepped once every
-    /// kLookAroundStep game frames (`step`: the last it stepped in).
+    /// kLookAroundStep game frames (`step`: the last it stepped in). `next` is what the step after
+    /// makes of it, picked one ahead: what's drawn between two frames is on its way there.
     struct LookPick {
         std::uint32_t step = 0;
         nox::client::LookAround look;
+        nox::client::LookAround next;
     };
     std::unordered_map<std::uint16_t, LookPick> looks;
     /// Live: where each thrown chakram and shuriken was these last game frames, its after-images
@@ -860,7 +867,7 @@ struct App {
     spellsetkeys::KeyNames spellSetKeys = spellsetkeys::noKeys();
     /// The game text's faces (text.hpp's GameFonts: before the Fonts, so it outlives them), and the
     /// Fonts that stand for default.fnt (`font`, most text) and large.fnt (`largeFont`, the menus'
-    /// large text). Their faces are switched in place by Original Style Fonts and Use HD Images
+    /// large text). Their faces are switched in place by Original Style Fonts and the HD images
     /// (applyFonts), so the pointers handed out stay good.
     std::unique_ptr<GameFonts> fontFaces;
     std::unique_ptr<Font> font;
@@ -954,8 +961,17 @@ struct App {
         std::uint64_t shownMs = 0;
     };
     std::optional<GameOverBanner> banner;
+    matchstats::Result matchResult; ///< (noxcpp) who won, for the Match Stats page, till the next map
     std::uint64_t leavingNoticeTestMs = 0; ///< console "leavenotice test": the leaving notice from then, no leave (tests)
     bool gameWasOver = false; ///< the World's game-over state last frame
+    /// --fake-match-stats: how many players and teams, and what else is up ("vote", "called", "fold", "result", "over", "big").
+    static constexpr int kFakeMatchStats = 40;
+    struct FakeStats {
+        int players = 0;
+        int teams = 0;
+        std::string with;
+    } fakeStats;
+    std::uint64_t fakeVoteEndMs = 0; ///< when its vote closes (0: no)
     int fakeScreen = 0; ///< --fake-shop (1) / --fake-dialog (2) / --fake-sell (3, then 4: an offer) / --fake-quest-keys (7) / --fake-game-over (8) / a mode's own (kFakeModeScreen: fakeModeFlag: its --fake-* flags): shown locally, 2 s in (tests)
     static constexpr int kFakeModeScreen = 100;
     std::string fakeDialogText; ///< --fake-dialog-text ID: the fake dialog's string id (else Con01a:CaptainGreet)
@@ -1004,6 +1020,14 @@ inline bool playing(const nox::client::HeadlessClient& client)
 /// Whether the game's own HUD pieces are drawn and take the mouse this frame (hud_shown.hpp's
 /// hudShownTo: not while we observe, nor while a mode's window covers them); F11 aside.
 bool gameHudShown(const App& app);
+/// (noxcpp) The scoreboard is on its Match Stats page and has the numbers for it.
+bool matchStatsShown(const App& app);
+/// (noxcpp) The match's end opens that page by itself: players against each other, and the numbers for it.
+bool matchStatsAtEnd(const App& app);
+/// (noxcpp) The game's mode by its own name (a NoX Core mode's, a mod's); empty: a game of the original's.
+std::string modeTitle(const App& app);
+/// (noxcpp) What turns the scoreboard's page: the key, or the button while a pad is in use; empty: nothing does.
+std::string rankKey(const App& app);
 /// Whether intoGameArea changes a window point (letterboxed, or the pixel density over 1).
 bool mapsPointer(const App& app);
 void intoGameArea(const App& app, float& x, float& y);
@@ -1307,6 +1331,8 @@ void drawShadowSetup(App& app);
 // test_drive.cpp
 void pickupTest(App& app);
 void fakeScreen(App& app, int which);
+/// (noxcpp) --fake-match-stats: made-up players, teams and numbers in the game under way, its page up.
+void fakeMatchStats(App& app);
 SDL_Event keyEvent(SDL_Keycode key, SDL_Scancode scancode, bool down = true);
 void pushKeyTap(SDL_Keycode key, SDL_Scancode scancode);
 SDL_Event scriptedKey(const App::ScriptedMouse& m);

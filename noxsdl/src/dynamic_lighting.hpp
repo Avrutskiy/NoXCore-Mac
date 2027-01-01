@@ -83,6 +83,8 @@ private:
     SDL_Texture* white_ = nullptr;
 };
 
+/// Whether the lights are dynamic shadows' now: stopped by walls, summed, with the looks' say in them; in the 3D view too.
+bool dynamicLightOn(const App& app);
 /// Whether the 2D scene is drawn with dynamic shadows now.
 bool dynamicShadowsOn(const App& app);
 
@@ -93,7 +95,7 @@ void dynamicLights(App& app, std::vector<LightSource>& lights, Rgb mapAmbient, R
 /// Once a frame, with the line of sight worked out (null: all's seen) and before the scene's sorted: the patches under
 /// what casts a shadow go into it (`extra`).
 void beginDynamicLighting(App& app, const std::set<std::uint32_t>& liveCodes, const SightMap* sight, std::vector<MapView::SceneSprite>& extra);
-void drawRelief(App& app);
+void drawRelief(App& app, const SightMap* sight);
 /// `light` null: no lighting. `weather` null: none is ever drawn.
 void drawAir(App& app, LightMap* light, const SightMap* sight, WeatherFx* weather);
 

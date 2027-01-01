@@ -6,6 +6,8 @@
 #include "noxcore/io/byte_writer.hpp"
 #include "noxcore/io/file.hpp"
 #include "noxcore/util/text.hpp"
+#include "noxcore/video/bc7_quick.hpp"
+#include "noxcore/video/motion_map.hpp"
 
 #include <zstd.h>
 
@@ -52,14 +54,14 @@ std::size_t pixelsOf(std::uint32_t w, std::uint32_t h)
     return static_cast<std::size_t>(w) * h;
 }
 
-/// Raw size for an entry's planes at its stored resolution (kCodecBc7: its levels' blocks instead
-/// of RGBA).
+/// Raw size for an entry's planes at its stored resolution (kCodecBc7 and kCodecGrey: its levels' blocks
+/// instead of RGBA; a kCodecMotion one's is its own map's).
 std::size_t rawSizeOf(std::uint32_t w, std::uint32_t h, std::uint8_t planes, std::uint8_t codec = 0,
                       std::uint8_t levels = 0)
 {
     const std::size_t n = pixelsOf(w, h);
     std::size_t colour = planes & kPlaneRgba ? n * 4 : 0;
-    if (codec == kCodecBc7) {
+    if (codec == kCodecBc7 || codec == kCodecGrey) {
         colour = 0;
         for (const auto& l : bc7Levels(w, h, levels)) {
             colour += l.size;
@@ -442,7 +444,26 @@ std::uint32_t imagePackId(const std::filesystem::path& pack)
     return std::max(packCrc(index), std::uint32_t{1});
 }
 
+/// Each file's dictionary made ready the first time it's wanted, and the state that decompresses with it.
+struct ImagePackReader::Dictionaries {
+    std::unique_ptr<ZSTD_DCtx, std::size_t (*)(ZSTD_DCtx*)> context{ZSTD_createDCtx(), &ZSTD_freeDCtx};
+    std::vector<std::unique_ptr<ZSTD_DDict, std::size_t (*)(ZSTD_DDict*)>> made;
+
+    std::size_t decompress(const ImagePackIndex& index, std::size_t file, std::span<std::uint8_t> out, std::span<const std::uint8_t> in)
+    {
+        while (made.size() < index.files.size()) {
+            const auto& d = index.files[made.size()].dictionary;
+            made.emplace_back(d.empty() ? nullptr : ZSTD_createDDict(d.data(), d.size()), &ZSTD_freeDDict);
+        }
+        if (!made[file]) {
+            return static_cast<std::size_t>(-1); // (an error's size, as zstd's own)
+        }
+        return ZSTD_decompress_usingDDict(context.get(), out.data(), out.size(), in.data(), in.size(), made[file].get());
+    }
+};
+
 ImagePackReader::ImagePackReader(const std::filesystem::path& path)
+    : dictionaries_(std::make_shared<Dictionaries>())
 {
     std::ifstream& file = files_.emplace_back(path, std::ios::binary);
     auto made = std::make_shared<ImagePackIndex>();
@@ -482,9 +503,9 @@ ImagePackReader::ImagePackReader(const std::filesystem::path& path)
         // sides at most kMaxPackSide and their raw bytes kMaxPackRaw: past those the sizes' product
         // wraps, or one image would want gigabytes; no image the game draws comes near.)
         if (e.present() && (static_cast<std::size_t>(e.nameOffset) + e.nameLength > x.names.size() ||
-                            (e.codec == kCodecBc7 && e.levels == 0) || e.pixelWidth > kMaxPackSide ||
+                            (readsAsBc7(e.codec) && e.levels == 0) || e.pixelWidth > kMaxPackSide ||
                             e.pixelHeight > kMaxPackSide || e.rawSize > kMaxPackRaw ||
-                            e.rawSize != rawSizeOf(e.pixelWidth, e.pixelHeight, e.planes, e.codec, e.levels))) {
+                            (e.codec != kCodecMotion && e.rawSize != rawSizeOf(e.pixelWidth, e.pixelHeight, e.planes, e.codec, e.levels)))) {
             throw FormatError("image pack: bad index entry " + std::to_string(i));
         }
     }
@@ -535,11 +556,27 @@ ImagePackReader::ImagePackReader(const std::filesystem::path& path)
         }
         std::ranges::sort(x.inBetweens, InBetweenOrder{});
     }
+    if (x.flags & kPackDictionary) {
+        const std::uint64_t at = boxesOffset + ((x.flags & kPackSourceBoxes) ? std::uint64_t{boxesCount} * kSourceBoxSize : 0) +
+                                 ((x.flags & kPackInBetweens) ? std::uint64_t{inBetweensCount} * kInBetweenSize : 0);
+        constexpr std::uint32_t kMost = 1u << 20;
+        std::array<std::uint8_t, 4> size{};
+        if (!within(at, size.size())) {
+            throw FormatError("image pack: its dictionary past the end of the file");
+        }
+        readAt(file, at, size);
+        const std::uint32_t bytes = ByteReader(size, "image pack dictionary").u32();
+        if (bytes > kMost || !within(at + size.size(), bytes)) {
+            throw FormatError("image pack: its dictionary past the end of the file");
+        }
+        own.dictionary.resize(bytes);
+        readAt(file, at + size.size(), own.dictionary);
+    }
     index_ = std::move(made);
 }
 
 ImagePackReader::ImagePackReader(std::shared_ptr<const ImagePackIndex> index)
-    : index_(std::move(index))
+    : dictionaries_(std::make_shared<Dictionaries>()), index_(std::move(index))
 {
     for (const ImagePackIndex::File& f : index_->files) {
         std::ifstream& file = files_.emplace_back(f.path, std::ios::binary);
@@ -668,14 +705,16 @@ std::optional<PackImage> ImagePackReader::read(std::size_t index, bool verify, b
     std::vector<std::uint8_t> raw;
     if (e.codec == kCodecStored) {
         raw = std::move(stored);
-    } else if (e.codec == kCodecZstd || e.codec == kCodecZstdGradient || e.codec == kCodecBc7) {
+    } else if (e.codec == kCodecZstd || e.codec == kCodecZstdGradient || readsAsBc7(e.codec)) {
         // (The frame says what it holds (the writer's ZSTD_compress always does): checked before
         // the buffer is made, as an entry's sizes can say gigabytes.)
         if (ZSTD_getFrameContentSize(stored.data(), stored.size()) != e.rawSize) {
             throw FormatError("image pack: slot " + std::to_string(index) + " doesn't decompress");
         }
         raw.resize(e.rawSize);
-        const std::size_t size = ZSTD_decompress(raw.data(), raw.size(), stored.data(), stored.size());
+        const std::size_t size = ZSTD_getDictID_fromFrame(stored.data(), stored.size()) == 0
+                                     ? ZSTD_decompress(raw.data(), raw.size(), stored.data(), stored.size())
+                                     : dictionaries_->decompress(*index_, e.file, raw, stored);
         if (ZSTD_isError(size) || size != raw.size()) {
             throw FormatError("image pack: slot " + std::to_string(index) + " doesn't decompress");
         }
@@ -696,6 +735,10 @@ std::optional<PackImage> ImagePackReader::read(std::size_t index, bool verify, b
     }
     if (verify && packCrc(raw) != e.crc) {
         throw FormatError("image pack: slot " + std::to_string(index) + " fails its CRC");
+    }
+
+    if (e.codec == kCodecMotion) {
+        return readMotion(index, raw, blocksOnly);
     }
 
     // Build the image: interleave R, G, B, A back into RGBA, then copy the optional planes that follow.
@@ -720,6 +763,26 @@ std::optional<PackImage> ImagePackReader::read(std::size_t index, bool verify, b
             p.edgeMask.assign(raw.begin() + static_cast<std::ptrdiff_t>(at), raw.begin() + static_cast<std::ptrdiff_t>(at + n));
         }
     };
+    if (e.codec == kCodecGrey) {
+        // (Each level's greys, then its alpha, 8 bytes a block each: together what its BC7 blocks take.)
+        const auto levels = bc7Levels(e.pixelWidth, e.pixelHeight, e.levels);
+        p.bc7.reserve(levels.size());
+        std::size_t at = 0;
+        for (const auto& l : levels) {
+            std::vector<std::uint8_t>& out = p.bc7.emplace_back(l.size);
+            const std::uint8_t* grey = raw.data() + l.offset;
+            const std::uint8_t* alpha = grey + l.size / 2;
+            for (std::size_t b = 0; b * 16 < l.size; ++b) {
+                greyToBc7Block(grey + b * 8, alpha + b * 8, &out[b * 16]);
+            }
+            at = l.offset + l.size;
+        }
+        if (!blocksOnly) {
+            p.rgba = decodeBc7(p.bc7.front(), levels.front());
+        }
+        extraPlanes(at);
+        return p;
+    }
     if (e.codec == kCodecBc7) {
         // The levels' blocks as stored, then the lossless planes; level 0 decoded unless not wanted.
         const auto levels = bc7Levels(e.pixelWidth, e.pixelHeight, e.levels);
@@ -752,6 +815,74 @@ std::optional<PackImage> ImagePackReader::read(std::size_t index, bool verify, b
 }
 
 // Each normalised name's first filled slot, the uppermost file's, indexed once from the names as read.
+std::shared_ptr<const MotionKey> ImagePackReader::keyImage(std::uint32_t index, const std::array<std::uint8_t, 3>& shadow)
+{
+    // (A dressed player's in-betweens go through two pictures a layer: enough for a few figures at once.)
+    constexpr std::size_t kKeys = 48;
+    const auto it = std::ranges::find(keys_, index, &std::pair<std::uint32_t, std::shared_ptr<const MotionKey>>::first);
+    if (it != keys_.end()) {
+        std::rotate(it, it + 1, keys_.end());
+        return keys_.back().second;
+    }
+    std::shared_ptr<const MotionKey> image;
+    if (index < size() && entry(index).codec != kCodecMotion) {
+        if (auto read = this->read(index)) {
+            read->bc7.clear();
+            image = std::make_shared<const MotionKey>(motionKey(std::move(*read), shadow));
+        }
+    }
+    if (keys_.size() >= kKeys) {
+        keys_.erase(keys_.begin());
+    }
+    keys_.emplace_back(index, image);
+    return image;
+}
+
+PackImage ImagePackReader::readMotion(std::size_t index, std::span<const std::uint8_t> raw, bool blocksOnly)
+{
+    const PackEntry& e = index_->entries.at(index);
+    const MotionMap map = parseMotionMap(raw);
+    PackImage p;
+    p.name = std::string(name(index));
+    p.type = e.type;
+    p.headerByte = e.headerByte;
+    p.width = e.width;
+    p.height = e.height;
+    p.offsetX = e.offsetX;
+    p.offsetY = e.offsetY;
+    p.pixelWidth = static_cast<std::int32_t>(e.pixelWidth);
+    p.pixelHeight = static_cast<std::int32_t>(e.pixelHeight);
+    p.original = e.sourceBox;
+    // (One of the two may be empty: an item hidden behind the figure then.)
+    static const MotionKey kNothing;
+    const auto from = keyImage(map.from, map.shadow);
+    const auto to = keyImage(map.to, map.shadow);
+    composeBetween(from ? *from : kNothing, to ? *to : kNothing, map, p);
+    if (!(e.planes & kPlaneMaterial)) {
+        p.material.clear();
+    } else if (p.material.empty()) {
+        p.material.assign(pixelsOf(e.pixelWidth, e.pixelHeight), 0);
+    }
+    if (!blocksOnly) {
+        return p;
+    }
+    std::vector<std::uint8_t> level = std::move(p.rgba);
+    p.rgba.clear();
+    int w = p.pixelWidth;
+    int h = p.pixelHeight;
+    for (std::uint8_t i = 0; i < e.levels; ++i) {
+        if (i > 0) {
+            int nw = 0;
+            int nh = 0;
+            level = halveRgba(level, w, h, nw, nh);
+            w = nw;
+            h = nh;
+        }
+        p.bc7.push_back(encodeBc7Quick(level, static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h)));
+    }
+    return p;
+}
+
 long ImagePackIndex::find(std::string_view name) const
 {
     std::call_once(named_, [&] {
@@ -909,10 +1040,14 @@ void ImagePackWriter::finish()
 
     ByteWriter h;
     h.bytes({reinterpret_cast<const std::uint8_t*>(kMagic.data()), kMagic.size()});
-    // The oldest version that reads it: 3 only with BC7 entries, so a pack without them still
-    // opens in readers from before kCodecBc7 (version 2 clients).
-    const bool anyBc7 = std::ranges::any_of(entries_, [](const PackEntry& e) { return e.present() && e.codec == kCodecBc7; });
-    h.u32(anyBc7 ? kPackVersion : 2);
+    // The oldest version that reads it: a pack without the later codecs still opens in readers from before them.
+    std::uint32_t version = 2;
+    for (const PackEntry& e : entries_) {
+        if (e.present() && readsAsBc7(e.codec)) {
+            version = std::max(version, e.codec == kCodecBc7 ? 3u : 4u);
+        }
+    }
+    h.u32(version);
     h.u32(static_cast<std::uint32_t>(entries_.size()));
     h.u64(indexOffset);
     h.u64(namesOffset);
@@ -920,7 +1055,7 @@ void ImagePackWriter::finish()
     h.u32(sourceImages_);
     h.u32(sourceIdxCrc_);
     const bool keys = std::ranges::any_of(entries_, [](const PackEntry& e) { return e.sourceKey != 0; });
-    h.u32((keys ? kPackSourceKeys : 0) | (boxesCount ? kPackSourceBoxes : 0) | (inBetweens_.empty() ? 0 : kPackInBetweens)); // flags
+    h.u32((keys ? kPackSourceKeys : 0) | (boxesCount ? kPackSourceBoxes : 0) | (inBetweens_.empty() ? 0 : kPackInBetweens) | (rates_ ? kPackRates : 0)); // flags
     h.u64(boxesCount || !inBetweens_.empty() ? boxesOffset : 0);
     h.u32(boxesCount);
     h.u32(static_cast<std::uint32_t>(inBetweens_.size()));

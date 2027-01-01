@@ -5418,6 +5418,48 @@ title_called = 맵 투표: 과반수가 찬성하면 지금 맵이 바뀝니다
 title_next = 다음 맵 투표
 votes[other] = {n}표
 
+[game.match_stats]
+assists = 도움
+assists_what[other] = 도움 {n}회
+ball_time = 공 소지 {time}
+best_helper = 최고의 조력자
+best_helper_what[other] = 도움 {n}회, 치유 {healed}
+captures = 점령
+carried = 깃발 소지
+crowned = 왕관 소지
+damage_done = 가한 피해
+damage_taken = 받은 피해
+deaths = 사망
+flag_runner = 깃발 주자
+flag_runner_what[other] = 점령 {n}회, 깃발 소지 {time}
+flag_time = 깃발 소지 {time}
+goals = 골
+healed = 치유
+kills = 처치
+longest_reign = 최장 재위
+longest_reign_what = 왕관 소지 {time}
+monsters = 몬스터
+most_damage = 최다 피해
+most_damage_what = 가한 피해 {amount}
+most_healed = 최다 치유
+most_healed_what = 치유 {amount}
+most_kills = 최다 처치
+most_kills_what[other] = 처치 {n}회
+most_monsters = 몬스터 사냥꾼
+most_monsters_what[other] = 몬스터 {n}마리 처치
+next_page = {key}: 다음 페이지
+over = 경기 종료
+returns = 회수
+score = 점수
+team_total = 팀
+team_won = {team} 팀이 이번 라운드에서 이겼습니다!
+thousands = ,
+time_left = 남은 시간 {time}
+title = 경기 통계
+top_scorer = 최다 득점
+top_scorer_what[other] = {n}골, 공 소지 {time}
+with_ball = 공 소지
+
 [game.pad.button]
 bottom = 아래 버튼
 circle = 원
@@ -5459,6 +5501,12 @@ trap_set = 함정 세트 {n}
 [input]
 noxcore_section = NoX Core
 replay_keep = 이 게임의 리플레이 보관
+view3d_back = 뒤로 걷기
+view3d_forward = 앞으로 걷기
+view3d_left = 왼쪽으로 걷기
+view3d_right = 오른쪽으로 걷기
+view3d_section = 3D 시점
+view3d_toggle = 3D 시점 켜기/끄기
 
 [input_mode]
 controller = 컨트롤러
@@ -5820,6 +5868,7 @@ stage = 스테이지 {n}
 [options]
 ambient_light = 주변광 {percent}%
 controller = 컨트롤러
+field_of_view = 3D 시야각 {degrees}°
 interface_size = HUD x{size}
 language = 언어
 language_restart = 다시 시작하면 적용됩니다
@@ -5828,12 +5877,26 @@ mouse_speed_3d = 3D 마우스 x{speed}
 shadow_darkness = 그림자 {percent}%
 text_size = 글자 x{size}
 
+[options.animations]
+fps30 = 30 FPS
+fps60 = 60 FPS
+off = 끔
+
+[options.art]
+animations_only = HD 애니메이션만
+everything = 모두 고화질
+images = 고화질 이미지
+models = 모두 3D
+original = 원작 그래픽
+
 [options.display]
 fullscreen = 전체 화면
 fullscreen_windowed = 전체 화면 창 모드
 windowed = 창 모드
 
 [options.label]
+animations = 부드러운 애니메이션
+art = 그래픽
 display = 화면
 lighting = 조명
 smoothing = 움직임 보정
@@ -5857,8 +5920,6 @@ bounced_light = 반사광
 colour_blind = 색각 이상 색상
 exact_maths = 원작 계산 그대로
 frame_rate = 프레임 레이트
-hd_animations = HD 애니메이션 사용
-hd_images = HD 이미지 사용
 hd_spell_fx = HD 효과
 kill_feed = 킬 피드
 light_in_air = 공기 중의 빛
@@ -5880,6 +5941,15 @@ more = 기타
 
 [options.tip]
 ambient_light = 동적 그림자에서 등불과 불에서 떨어진 곳을 밝히는\n맵 자체의 빛: 20%부터 전부까지.\n+ 어둡게 하면: 빛, 주문, 그림자가 더 돋보입니다.\n- 어둡게 하면: 빛에서 먼 곳이 잘 보이지 않습니다.\n- 자동 주변광을 켜거나 동적 그림자가 아니면 비활성화됩니다.
+animations = HD 애니메이션 사이에 중간 그림을 넣습니다. 모두가\n같은 속도로 더 부드럽게 움직입니다.\n- HD 애니메이션이 필요합니다.
+animations_fps30 = 30 FPS: 동작을 초당 30장으로 그립니다.
+animations_fps60 = 60 FPS: 동작을 초당 60장으로 그립니다. 검 공격도\n포함됩니다.\n- CPU를 조금 더 사용합니다.
+animations_off = 끔: 동작마다 원작 게임과 같은 수의 그림을 씁니다.
+art = 게임을 그리는 그래픽: 원작의 것, 또는 noxcore.exe 옆이나\n게임 폴더에 설치된 팩의 것.\n- HD 이미지 팩(video_hd.nxp)이나 HD 애니메이션 팩\n  (video_hd_animations.nxp)이 없으면 비활성화됩니다.
+art_everything = 모두 고화질: 캐릭터도 HD 애니메이션 팩의 것을 사용합니다.\n- 그래픽 카드 메모리를 더 사용합니다.
+art_images = 고화질 이미지: 세계, 아이템, 메뉴를 HD 이미지 팩으로 표시합니다.\n캐릭터의 움직임은 원작과 같습니다.
+art_models = 모두 3D: 세계와 그 안의 모두를 평소처럼 위에서 본\n3D 모델로 표시합니다. 모델이 없는 것은 가장 좋은 이미지를 씁니다.\n- 그래픽 카드의 부담이 늘어납니다.
+art_original = 원작 그래픽: 모든 그림이 원작 그대로입니다.
 auto_ambient = 밝은 곳을 어둡게 하며, 비춰 줄 등불과 불이 있는 곳일수록\n더 어둡게 합니다. 어두운 곳은 그대로 둡니다.\n주변광 슬라이더 대신 적용됩니다.\n+ 모든 맵에서 빛, 주문, 그림자가 돋보입니다.\n- 빛에서 먼 곳이 잘 보이지 않습니다.\n- 동적 그림자가 아니면 비활성화됩니다.
 bloom = 밝은 효과와 조명 주위에 부드러운 빛 번짐을 더합니다.\n+ 주문과 불이 더 밝게 보입니다.\n- 그래픽 카드의 부담이 조금 늘어납니다.
 bounced_light = 빛이 닿은 바닥에서 다시 퍼져 모퉁이를 돌아가며,\n그 바닥의 색을 띱니다.\n- 동적 그림자가 아니면 비활성화됩니다.
@@ -5889,11 +5959,10 @@ display_fullscreen = 전체 화면: 화면을 게임이 독점하며, 바탕 화
 display_fullscreen_windowed = 전체 화면 창 모드: 화면 크기의 테두리 없는 창.\n+ Alt+Tab이 즉시 됩니다.\n- 바탕 화면 컴포지터가 계속 켜져 있습니다.
 display_windowed = 창 모드: 옮기고 크기를 바꿀 수 있는 창.
 exact_maths = 게임의 계산을 원작 게임과 똑같이 반올림합니다.\n끄면 갑옷 적용 후 피해, 물약 회복량, 운반량, 경험치,\n마모가 가끔 1씩 다를 수 있고, 이동, 발사체 궤적,\n시야 경계가 아주 약간 다를 수 있습니다.\n+ 원작의 동작을 정확히 원하는 캠페인 및 맵 스크립트\n  플레이어를 위한 옵션입니다.\n직접 호스팅하는 게임과 솔로 또는 캠페인 플레이에 적용되며, 참가하는 게임에는 적용되지 않습니다.\n다음 게임부터 적용됩니다.
+field_of_view = 3D 화면이 보여 주는 너비(각도)입니다.\n넓게: 옆이 더 많이 보이지만 모두 작아 보입니다.\n- 3D 화면이 켜져 있을 때만 쓸 수 있습니다.
 frame_rate = 오른쪽 위에 프레임 레이트와 프레임 시간을 표시합니다\n(움직임 보정 사용 시 그 지연 시간도).
-hd_animations = HD 애니메이션 팩(video_hd_animations.nxp)의 캐릭터를 사용합니다.\nHD 이미지를 켜지 않아도 됩니다.\n- 팩이 없으면 비활성화됩니다.
-hd_images = HD 이미지 팩(video_hd.nxp)에 있는 이미지를 사용합니다.\n- 팩이 없으면 비활성화됩니다.
 hd_spell_fx = 원작의 스프라이트 대신 새로 그린 주문 효과:\n독구름은 부드럽게 피어오르는 구름으로, 역장은\n유리 장벽으로, 화면 해상도에 맞춰 매끄럽게 그립니다.\n물은 원작의 탁한 물 위로 움직이는 수면으로 그리며,\n무언가 지나가면 물결이, 떨어지면 물보라가 입니다.\n+ 어떤 확대 배율에서도 세밀한 주문 효과와 물.\n- 끄면: 원작의 스프라이트와 물.\n불꽃, 광선, 빛은 부드러운 주문 효과(일반 탭)에 있습니다.
-interface_size = 게임의 HUD와 창(막대, 인벤토리, 책, 상점, 대화)을\n원작의 가장 작은 화면이 창에 들어가는 만큼 크게 합니다.\n잘리는 것은 없습니다.\n메뉴는 이미 창을 가득 채웁니다.
+interface_size = 게임의 HUD와 창(막대, 인벤토리, 책, 상점, 대화)의 크기입니다.\n원작의 가장 작은 화면이 창에 들어가는 만큼까지 커지므로\n잘리는 것은 없습니다.\n메뉴는 이미 창을 가득 채웁니다.
 kill_feed = 누가 누구를 무엇으로 처치했는지 화면 위쪽 가운데에\n몇 초 동안 원작처럼 표시합니다.\n끄면: 콘솔에만 표시.
 language = NoX Core와 게임 텍스트의 언어입니다.\n다음 실행부터 적용됩니다.
 light_in_air = 낮게 깔린 안개와 떠다니는 먼지가 빛이 닿는 곳에서\n보입니다.\n- 동적 그림자가 아니면 비활성화됩니다.
@@ -5903,7 +5972,7 @@ lighting_pixel = 픽셀 조명: 빛이 모든 픽셀을 비춥니다.\n+ 각진 
 lighting_shadows = 동적 그림자: 픽셀 조명이지만 벽과 문이 빛을 막고,\n물체와 생물이 그림자를 드리웁니다.\n+ 빛과 생물이 움직이면 그림자도 돌고 늘어납니다.\n- 원작보다 어두운 곳이 있습니다.\n- 그래픽 카드의 부담이 늘어납니다.
 mouse_accel = 마우스의 원시 이동에 Windows 포인터 속도와 가속(포인터 정확도\n향상)을 적용합니다.\n끄면: 원시 이동만 사용하며 1카운트가 게임 1픽셀로,\n원작이 읽던 방식과 같습니다(마우스 x1.00일 때).
 mouse_speed = 커서 이동 속도: x0.25~x3. x1.00이면 마우스 1카운트가\n커서를 게임 화면 1픽셀만큼 움직이며, 원작과 같습니다.\n게임에 포커스가 있는 동안 커서는 창 안에 머뭅니다.\n원작도 그랬습니다.
-original_fonts = 게임 텍스트를 Nox 스타일 글꼴로 표시합니다: 원작의 글자를\nHD 이미지 사용 시 매끄럽게 그립니다.\n끄면: 책 글꼴인 Caudex와, 부족한 문자는 Noto Sans.
+original_fonts = 게임 텍스트를 Nox 스타일 글꼴로 표시합니다: 원작의 글자를\nHD 이미지와 함께 매끄럽게 그립니다.\n끄면: 책 글꼴인 Caudex와, 부족한 문자는 Noto Sans.
 record_games = 플레이하는 모든 게임(싱글, 호스트, 참가)을 리플레이로\n녹화하여 멀티플레이 > 리플레이에서 다시 볼 수 있습니다.\nreplays 폴더에 최근 20개가 보관됩니다. 영구 보관하려면\n그곳에서 보관을 누르세요(게임 중에는 F8).\n리플레이에는 게임이 보낸 내용이 채팅까지 담깁니다.
 relief = 생물, 물건, 벽, 바닥을 각 빛이 있는 쪽에서\n픽셀 단위로 비춥니다.\n- 동적 그림자가 아니면 비활성화됩니다.
 richer_light = 불꽃은 따뜻하게, 그늘은 차갑게 보이고, 강한 빛은 원래\n그림보다 밝아지며, 물건과 벽이 바닥에 닿는 곳에\n부드러운 그늘이 생깁니다.\n- 동적 그림자가 아니면 비활성화됩니다.
@@ -6076,6 +6145,9 @@ hd_failed = HD 이미지를 다운로드하지 못했습니다: {why}\n\n지금 
 hd_ready = 새 HD 이미지가 준비되었습니다. 다음 시작부터 사용됩니다.\n\n지금 다시 시작하시겠습니까?
 installing = 새 파일을 설치하는 중...
 later = 나중에
+models = 새 3D 모델이 있습니다: {new} ({size} MB).\n\n지금 다운로드하시겠습니까? 다음 시작부터 사용됩니다.
+models_failed = 3D 모델을 다운로드하지 못했습니다: {why}\n\n지금 있는 모델은 그대로 둡니다.
+models_ready = 새 3D 모델이 준비되었습니다. 다음 시작부터 사용됩니다.\n\n지금 다시 시작하시겠습니까?
 no_space = 디스크 공간이 부족합니다 ({size} MB 필요)
 now = 지금 업데이트
 program = 새 NoX Core가 있습니다: {new} (현재 {old}).\n\n지금 업데이트하시겠습니까? 다운로드하고 확인한 뒤 NoX Core가 다시 시작됩니다. 저장, 설정, HD 이미지와 직접 넣은 모드는 그대로 남습니다.
@@ -6087,6 +6159,7 @@ title = 업데이트
 title_animations = HD 애니메이션
 title_available = 업데이트 있음
 title_hd = HD 이미지
+title_models = 3D 모델
 unpacking = {name} 압축 푸는 중: {done} MB
 
 [whatsnew]

@@ -174,9 +174,7 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
         } else if (name == "LightLooks") {
             std::string v = line.substr(eq + 1); // (as --light-looks: light_looks.hpp)
             std::erase_if(v, [](char c) { return c == ' ' || c == '\t' || c == '\r'; });
-            if (LightLooks looks; looks.set(v)) {
-                e.looks = looks;
-            }
+            e.looks.set(v); // (one that's no look any more is passed over)
         } else if (name == "SmoothEffects") {
             e.smoothEffects = on;
         } else if (name == "HDSpellFX") {
@@ -187,6 +185,8 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
             e.hdImages = on;
         } else if (name == "HDAnimations") {
             e.hdAnimations = on;
+        } else if (name == "Models3D") {
+            e.models3d = on;
         } else if (name == "OriginalFonts") {
             e.originalFonts = on;
         } else if (name == "CsfText") {
@@ -236,6 +236,8 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
         } else if (name == "MouseSpeed") {
             e.mouseSpeed = std::clamp(std::atoi(line.c_str() + eq + 1), OptionsWindow::kMouseSpeedMin,
                                       OptionsWindow::kMouseSpeedMax);
+        } else if (name == "FieldOfView") {
+            e.fieldOfView = a11y::stepped(std::atoi(line.c_str() + eq + 1), OptionsWindow::kFovMin, OptionsWindow::kFovMax, OptionsWindow::kFovStep);
         } else if (name == "MouseSpeed3D") {
             e.mouseSpeed3D = std::clamp(std::atoi(line.c_str() + eq + 1), OptionsWindow::kMouseSpeedMin,
                                         OptionsWindow::kMouseSpeedMax);
@@ -247,6 +249,8 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
             e.charactersModeOnlyJoin = on;
         } else if (name == "CharactersModeOnlyLocal") {
             e.charactersModeOnlyLocal = on;
+        } else if (name == "SmoothAnimations") {
+            e.smoothAnimations = std::clamp(std::atoi(line.c_str() + eq + 1) / 30, 0, 2);
         } else if (name == "WeatherEffects") {
             e.weather = std::clamp(std::atoi(line.c_str() + eq + 1), 0, 2);
         } else if (name.starts_with("ModHotkey.")) {
@@ -258,6 +262,8 @@ OptionsWindow::Extras loadExtras(const fs::path& gameDir)
             }
         } else if (spellsetkeys::readSetting(name, std::string_view(line).substr(eq + 1), e.spellSetKeys)) {
             // ((noxcpp) Select Spell Set 1-5's keys: nox.cfg's name of one, or None)
+        } else if (view3dkeys::readSetting(name, std::string_view(line).substr(eq + 1), e.view3dKeys)) {
+            // ((noxcpp) the 3D view's own keys: nox.cfg's name of one, or None)
         } else if (name == modkeys::kReplayKeepSetting) {
             // ((noxcpp) the replay keep key: nox.cfg's name of one, or None)
             std::string key = line.substr(eq + 1);
@@ -313,16 +319,19 @@ void saveExtras(App& app, const OptionsWindow::Extras& e)
         << "\nLightLooks = " << e.looks.text()
         << "\nSmoothEffects = " << e.smoothEffects << "\nHDSpellFX = " << e.hdSpellFx << "\nSmoothing = " << e.smoothing
         << "\nHDImages = " << e.hdImages << "\nHDAnimations = " << e.hdAnimations << "\nOriginalFonts = " << e.originalFonts << "\nGamma = " << e.gamma << "\nMouseAccel = " << e.mouseAccel
-        << "\nMouseSpeed = " << e.mouseSpeed << "\nMouseSpeed3D = " << e.mouseSpeed3D << "\nKillFeed = " << e.killFeed << "\nDisplay = " << e.display
+        << "\nMouseSpeed = " << e.mouseSpeed << "\nMouseSpeed3D = " << e.mouseSpeed3D << "\nFieldOfView = " << e.fieldOfView << "\nKillFeed = " << e.killFeed << "\nDisplay = " << e.display
         << "\nVSync = " << e.vsync << "\nServerUpdateRate = " << e.serverUpdateRate
         << "\nServerMapVote = " << e.serverMapVote << "\nExactMaths = " << e.exactMaths << "\nUpdateCheck = " << e.updateCheck << "\nRecordGames = " << e.recordGames << "\nPendingChanges = " << e.pendingView
-        << "\nWeatherEffects = " << e.weather << "\nCharactersModeOnlyHost = " << e.charactersModeOnlyHost
+        << "\nSmoothAnimations = " << e.smoothRate() << "\nWeatherEffects = " << e.weather << "\nCharactersModeOnlyHost = " << e.charactersModeOnlyHost
         << "\nCharactersModeOnlyJoin = " << e.charactersModeOnlyJoin << "\nCharactersModeOnlyLocal = " << e.charactersModeOnlyLocal << "\nCsfText = "
         << (e.csfText == OptionsWindow::Extras::kCsfTextCp1251   ? (e.csfShift >= 0 ? "cp1251:" + std::to_string(e.csfShift) : std::string("cp1251"))
             : e.csfText == OptionsWindow::Extras::kCsfTextLatin1 ? std::string("latin1")
                                                                  : std::string("auto"))
         << "\n";
     out << a11y::settingLines(e.accessibility());
+    if (e.models3d) {
+        out << "Models3D = " << e.models3d << "\n"; // (only when on)
+    }
     if (!e.language.empty()) {
         out << "Language = " << e.language << "\n"; // (only when set: an unset one stays chosen at start)
     }
@@ -347,6 +356,7 @@ void saveExtras(App& app, const OptionsWindow::Extras& e)
         out << modkeys::kReplayKeepSetting << " = " << e.replayKeepKey << "\n";
     }
     out << spellsetkeys::settingLines(e.spellSetKeys);
+    out << view3dkeys::settingLines(e.view3dKeys);
     for (const auto& [name, key] : e.modHotkeys) {
         if (modkeys::fromSettingName(name) && (key == modkeys::kNoKey || nox::config::findKey(key))) {
             out << name << " = " << key << "\n"; // (only a setting's name and a key's: a line each)
@@ -380,10 +390,13 @@ OptionsWindow::Extras currentExtras(const App& app)
     e.smoothEffects = fxdraw::smoothOn();
     e.hdSpellFx = fxdraw::spellFxOn();
     e.smoothing = app.smoothing;
-    e.hdImages = app.sprites && app.sprites->usingPack(app.imagePack);
-    e.hdAvailable = !app.imagePack.empty();
-    e.hdAnimations = app.sprites && app.sprites->usingPack(app.animationPack);
-    e.animationsAvailable = !app.animationPack.empty();
+    e.hdImages = app.artWished.images;
+    e.hdAnimations = app.artWished.animations;
+    e.models3d = app.artWished.models;
+    // (The models: with the shaders, by the GPU renderer.)
+    e.artPacks = {.images = !app.imagePack.empty(), .animations = !app.animationPack.empty(),
+                  .models = app.view3d.hasModelFile() && app.shaders && app.white};
+    e.showArt();
     e.originalFonts = app.originalFonts;
     e.csfText = app.csfText;
     e.csfShift = app.csfShift;
@@ -395,6 +408,7 @@ OptionsWindow::Extras currentExtras(const App& app)
     e.mouseAccel = app.mouseAccel;
     e.mouseSpeed = app.mouseSpeed;
     e.mouseSpeed3D = app.mouseSpeed3D;
+    e.fieldOfView = app.view3d.fieldOfView();
     e.view3d = app.view3d.enabled();
     e.killFeed = app.killFeed;
     e.display = app.display;
@@ -409,11 +423,13 @@ OptionsWindow::Extras currentExtras(const App& app)
     e.recordGames = app.recordGames;
     e.setAccessibility(a11y::current());
     e.pendingView = static_cast<int>(app.pendingView);
+    e.smoothAnimations = app.smoothAnimations / 30;
     e.weather = app.weatherEffects;
     e.modAbilityKeys = app.modAbilityKeyNames;
     e.modHotkeys = app.modHotkeys;
     e.replayKeepKey = app.replayKeepKey;
     e.spellSetKeys = app.spellSetKeys;
+    e.view3dKeys = app.view3d.keys();
     const auto modeOnly = [&app](std::string_view screen) {
         const auto it = app.charactersModeOnly.find(screen);
         return it != app.charactersModeOnly.end() && it->second;
@@ -619,11 +635,13 @@ void remakePictures(App& app, bool hdImages, bool hdAnimations)
     if (packs.empty()) {
         app.sprites->setPack(nullptr);
         app.hdPlayerArt = false;
+        app.packQuiver = {};
         SDL_Log("images: video.bag");
         return;
     }
     bool checkSources = false; // (another video.idx's pack with source keys: setPack checks each slot)
     if (auto pack = SpriteCache::openPacks(packs, app.gameDir / "video.idx", checkSources)) {
+        app.packQuiver = packQuiver(*pack);
         app.sprites->setPack(std::move(pack), !app.hdDecodeSync, checkSources);
         app.hdPlayerArt = app.sprites->usingPack(app.animationPack);
         preloadSession(app);
@@ -644,11 +662,18 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
     // ((noxcpp) The accessibility options, at once: read as the HUD, the text and the colours are drawn.)
     a11y::current() = {a11y::interfacePercent(e.interfaceSize), a11y::textPercent(e.textSize), e.colourBlind, e.subtitles};
     app.pendingView = static_cast<nox::mapedit::PendingView>(std::clamp(e.pendingView, 0, 2));
+    app.smoothAnimations = e.smoothRate();
+    if (app.sprites) {
+        app.sprites->setSmoothRate(app.smoothAnimations);
+    }
     app.weatherEffects = std::clamp(e.weather, 0, 2);
     app.modAbilityKeyNames = e.modAbilityKeys;
     app.modHotkeys = e.modHotkeys;
     app.replayKeepKey = e.replayKeepKey;
     app.spellSetKeys = e.spellSetKeys;
+    if (e.view3dKeys != app.view3d.keys()) {
+        app.view3d.setKeys(e.view3dKeys);
+    }
     app.charactersModeOnly = {{"host", e.charactersModeOnlyHost}, {"join", e.charactersModeOnlyJoin}, {"local", e.charactersModeOnlyLocal}};
     for (std::size_t i = 0; i < e.modAbilityKeys.size(); ++i) {
         const auto* key = nox::config::findKey(e.modAbilityKeys[i]);
@@ -670,6 +695,7 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
         app.mouseSpeed = e.mouseSpeed;
         app.mouseMode = MouseMode::Unknown; // (applyMouse, next frame)
     }
+    app.view3d.setFieldOfView(e.fieldOfView);
     app.mouseSpeed3D = e.mouseSpeed3D; // (applyMouse picks it up while the 3D view looks)
     app.interpolator.setSmoothing(app.smoothMotion);
     app.interpolator.setScrolling(app.smoothScrolling);
@@ -695,11 +721,13 @@ void applyExtras(App& app, const OptionsWindow::Extras& e)
     if (!app.light.shadows()) {
         app.dynamic.releaseGpu(app); // (the looks' textures, as big as the view)
     }
-    // Use HD Images and Use HD Animations: the packs' images (upscaled ones and the originals), or video.bag's.
-    const bool images = e.hdImages && !app.imagePack.empty();
-    const bool animations = e.hdAnimations && !app.animationPack.empty();
-    if (app.sprites && (images != app.sprites->usingPack(app.imagePack) || animations != app.sprites->usingPack(app.animationPack))) {
-        remakePictures(app, images, animations);
+    // The Art box: the packs' images (upscaled ones and the originals), or video.bag's.
+    app.artWished = e.artSwitches();
+    app.view3d.setFromAbove(e.models3d && app.view3d.hasModelFile() && app.shaders && app.white);
+    const artchoice::Packs pictures{.images = e.hdImages && !app.imagePack.empty(), .animations = e.hdAnimations && !app.animationPack.empty()};
+    if (app.sprites && pictures != app.artTried) {
+        app.artTried = pictures;
+        remakePictures(app, pictures.images, pictures.animations);
     } else if (app.light.shadows() != shadows && app.sprites && app.sprites->usingPack()) {
         preloadSession(app); // (its images without their painted shadows, or no more of those)
         if (app.view) {

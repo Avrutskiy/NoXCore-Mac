@@ -9,6 +9,7 @@
 #include "noxcore/client/fade.hpp"
 #include "noxcore/client/sight.hpp"
 #include "noxcore/net/fx.hpp"
+#include "noxcore/net/match_stats.hpp"
 #include "noxcore/net/update_stream.hpp"
 #include "noxcore/strings/string_table.hpp"
 
@@ -41,6 +42,11 @@ struct Drawable {
     std::int32_t x = 0;
     std::int32_t y = 0;
     std::int32_t z = 0; ///< height (REPORT_Z_PLUS/MINUS)
+    /// What x and y leave off, in 16ths, x's in the low nibble (a noxcpp server's exact places; 0
+    /// from any other): for drawing alone, the game's rules go by the whole units.
+    std::uint8_t parts = 0;
+    float exactX() const noexcept { return static_cast<float>(x) + static_cast<float>(parts & 15) / 16.0f; }
+    float exactY() const noexcept { return static_cast<float>(y) + static_cast<float>(parts >> 4) / 16.0f; }
     std::uint8_t anim = 0;      ///< as sent: bits 4-6 direction, low nibble state (monsters)
     std::uint8_t direction = 0; ///< the client's AnimDir: 0-3, 5-8 (a 3x3 grid without the centre)
     std::uint8_t animState = 0;
@@ -596,8 +602,8 @@ public:
     const std::map<std::uint16_t, Drawable>& drawables() const noexcept { return drawables_; }
     const Drawable* drawable(std::uint16_t netCode) const;
     /// noxcpp's MSG_NOXCPP_SUBSTEP: a drawable the server updates (not one we predict) moved to
-    /// (x, y) between frames; false if there's none such.
-    bool setSubstepPosition(std::uint16_t netCode, int x, int y)
+    /// (x, y) between frames (parts: the fractions, Drawable::parts); false if there's none such.
+    bool setSubstepPosition(std::uint16_t netCode, int x, int y, std::uint8_t parts = 0)
     {
         const auto it = drawables_.find(netCode);
         if (it == drawables_.end() || it->second.linear) {
@@ -605,6 +611,7 @@ public:
         }
         it->second.x = x;
         it->second.y = y;
+        it->second.parts = parts;
         return true;
     }
     /// On the friends list (g_cliFriendList: MSG_OBJECT_FRIEND_ADD / REMOVE, cleared by
@@ -631,6 +638,8 @@ public:
     /// The client's own choice of secondary weapon (it tells the server; HeadlessClient).
     void setSecondaryWeapon(std::uint16_t netCode) { self_.secondaryWeapon = netCode; }
     const GameState& game() const noexcept { return game_; }
+    /// (noxcpp) The players' numbers in this match, from a NoX Core server (none sent: not on()).
+    const net::matchstats::Table& matchStats() const noexcept { return matchStats_; }
     const TradeState& trade() const noexcept { return trade_; }
     const DialogState& dialog() const noexcept { return dialog_; }
     /// noxcpp: names and lines come as real Unicode (HeadlessClient::setUnicodeLink); otherwise in
@@ -741,6 +750,7 @@ private:
     LocalPlayer self_;
     std::uint32_t pickups_ = 0; ///< pickup reports so far (InventoryItem::pickupOrder)
     GameState game_;
+    net::matchstats::Table matchStats_;
     std::optional<std::pair<int, int>> camera_;
     std::deque<FxEvent> effects_;
     std::deque<AudioCue> audio_;

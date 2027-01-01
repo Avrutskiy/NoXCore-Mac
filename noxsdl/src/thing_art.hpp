@@ -66,6 +66,8 @@ struct TypeArt {
     bool flicker = false;        ///< FLAGS has FLICKER
     /// Its light is only there for it to be found by: what can be picked up, but for the lamps (candles, lanterns, a burning torch).
     bool foundByGlow = false;
+    /// And that light is white: armour, weapons, amulets. (A potion's, a wand's, gold's has its own colour, as if it shone.)
+    bool foundByWhite = false;
     bool editorOnly = false;     ///< FLAGS has EDIT_VISIBLE: markers such as PlayerStart
     bool visibleEnable = false;  ///< CLASS has VISIBLE_ENABLE: told when it's turned on or off (drawn off: hiddenWhileOff)
     /// The DRAW and CLIENTUPDATE function names: effects.hpp runs the ones that make effects.
@@ -90,6 +92,14 @@ struct TypeArt {
     /// Something bumps into it and stops: a COLLIDE function but a pickup's, and no NO_COLLIDE or
     /// ALLOW_OVERLAP (a trap's glyph, a plate, an arch) in its FLAGS.
     bool solid = false;
+    /// Where its picture meets the floor (light_receivers.hpp), once it's been asked for.
+    struct Foot {
+        float x = 0, y = 0; ///< its middle, from the thing's place
+        float radius = 0;
+        float wide = 0; ///< half its picture's width, its painted shadow left out
+        bool several = false; ///< it stands on thin stems apart from each other: a clump of saplings
+    };
+    mutable std::optional<Foot> foot;
     mutable float standing = -1; ///< standingHeight's answer (light_receivers.hpp), once it's been asked for
     mutable std::optional<bool> casts; ///< castsShadow's (light_occluders.hpp), for what's solid, likewise
     /// And for what's picked up or walked through, by the masks of so many changes (SpriteCache::masksSerial).
@@ -216,6 +226,7 @@ struct Pose {
     /// seen (anim_track_rules.hpp's FrameSteps). For what's drawn between two frames only.
     std::int8_t frameWay = 0;
     double frameSince = 0;
+    double frameTime = 0; ///< how many game frames each of its frames takes; 0: its animation's own
     /// A script mode's animation's share gone (nox.playAnim: 0-1): the frame at that share of the
     /// animation's frames, whatever its playback. Negative: none (by its playback).
     float share = -1;
@@ -228,6 +239,7 @@ struct AnimationStep {
     std::size_t frame = 0;
     std::size_t next = 0;
     float phase = 0;
+    std::uint32_t laps = 0; ///< a loop's: how often it has gone round
 };
 
 /// The image after the one picked and how far on its way there the animation is (AnimationStep),
@@ -235,6 +247,7 @@ struct AnimationStep {
 struct FrameBlend {
     const nox::things::ImageRef* next = nullptr;
     float phase = 0;
+    std::uint32_t laps = 0; ///< AnimationStep's, set where the image is held too
 };
 
 /// How long past its due time a Slave animation's next frame is still expected (game frames; the

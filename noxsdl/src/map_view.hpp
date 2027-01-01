@@ -52,6 +52,7 @@
 #include <SDL3/SDL.h>
 
 #include <array>
+#include <algorithm>
 #include <bitset>
 #include <functional>
 #include <limits>
@@ -133,10 +134,13 @@ public:
         /// Draws something other than a sprite in the sprite's place in the order (glows and
         /// lines round a drawable); `sprite` is then unused.
         std::function<void(SDL_Renderer*, const Camera&)> draw;
+        bool words = false; ///< `draw` writes over the thing (its name, its damage): over the 3D view from above too
         bool bloom = false; ///< a light source's sprite (CLASS LIGHT): its bright parts bloom
         /// Its light instead of the map's (the drawable draw's colour multiplier): white for a sprite drawn
         /// unlit, blue / white for an invulnerable creature, grey for an afraid one.
         std::optional<std::array<std::uint8_t, 3>> light;
+        /// A flag's: its cloth's and its pole's colour (the 3D view's model of it is grey).
+        std::array<std::array<std::uint8_t, 3>, 2> dyes{{{255, 255, 255}, {255, 255, 255}}};
         /// World y below which it isn't drawn: a drawable below the floor (z < 0, an elevator going
         /// down and its riders) sinks into it, its bottom cut by its depth (client_drawImg_bbb).
         float clipBottom = 1e9f;
@@ -184,6 +188,11 @@ public:
         /// The generic drawable draw's body: its video.bag image (the 3D view leaves its baked
         /// shadow out and casts its own); -1 anything else.
         std::int32_t image = -1;
+        /// One of a player's layers: the 3D view's note of them all (View3D::notePerson); -1 none.
+        std::int32_t person = -1;
+        /// And that picture among its type's, with the one after it (the 3D view's models go by it).
+        const nox::things::ImageRef* picture = nullptr;
+        FrameBlend blend;
     };
 
     /// A sprite drawn this frame that matters to the bloom (bloomSprites), as it was drawn: a light
@@ -274,6 +283,8 @@ public:
     /// walls() by where they stand (wall_grid.hpp), built again with them (setWallState), for a
     /// frame's sight, scene draw and 3D view to visit only those near the view.
     const WallGrid& wallGrid() const { return wallGrid_; }
+    /// Another each time walls() are made again.
+    std::uint32_t wallsBuilt() const { return wallsBuilt_; }
 
     /// Applies the server's wall state:
     /// - `destroyed` indexes the map's DestructableWalls; broken walls are gone (flag 0x20);
@@ -405,6 +416,7 @@ public:
         std::uint8_t doorAngle = 0; ///< a door's (0-31)
         std::uint32_t xStatus = 0;
         std::size_t index = 0; ///< its place in the map's list
+        std::uint8_t frame = 0; ///< the picture the server set (a lift's height)
     };
     /// The image it's drawn with now, less its painted shadow while that's left out (setWithoutShadows); -1: none.
     std::int32_t pictureOf(const PlacedObject& o, SpriteCache& sprites) const;
@@ -422,7 +434,7 @@ public:
             if ((i < pendingHideObject_.size() && pendingHideObject_[i]) || hiddenWhileOff(*o.art, o.enabled)) {
                 continue;
             }
-            fn(PlacedObject{o.extent, o.x, o.y, *o.art, o.doorAngle.value_or(0), o.xStatus, i});
+            fn(PlacedObject{o.extent, o.x, o.y, *o.art, o.doorAngle.value_or(0), o.xStatus, i, o.frame.value_or(std::uint8_t{0})});
         }
     }
 
@@ -576,6 +588,17 @@ public:
 
     /// With dynamic shadows: the lights of its floor's crystal tiles (mana_glow.hpp).
     const std::vector<LightSource>& crystalLights() const;
+    /// Those of its lava (lavaLights), likewise.
+    const std::vector<LightSource>& lavaGlow() const;
+    /// Whether something with a light of its own that shine.frag.hlsl shows, lava or a wall with embers, is in `view`.
+    bool moltenIn(const Camera& view) const;
+    /// The monster generators it places that have no light in the game (glowsUnlit), as the map has them: in a live game
+    /// the server sends them.
+    struct Unlit {
+        float x = 0, y = 0;
+        std::uint32_t extent = 0;
+    };
+    const std::vector<Unlit>& unlitGlows() const { return unlitGlows_; }
     /// And where it's under the open sky (outdoors.hpp), with another serial each time it's worked out.
     const std::vector<std::uint8_t>& openSky() const;
     std::uint64_t openSkySerial() const { return openSkySerial_; }
@@ -688,8 +711,16 @@ private:
 
     /// `hd`: the pack's upscaled tiles where it has them (drawFloor: not below sdFloorBelow_).
     /// `water`: HD water drawn over the water tiles in view (prepareWater said so).
+    /// `kept`: the world rectangle, in whole units, that the target holds from its corner on. With it the tiles are kept
+    /// (KeptFloor), and only those of what came into view since the last frame are drawn.
     void drawTiles(SDL_Renderer* renderer, const Camera& camera, SpriteCache& sprites, bool hd = true,
-                   bool water = false, const LightMap* light = nullptr) const;
+                   bool water = false, const LightMap* light = nullptr, const SDL_Rect* kept = nullptr) const;
+    /// The tiles laid_ lists, drawn on `camera`: HD water's first, each in the list's order. `area`: only those that
+    /// reach into it (world units).
+    void drawLaid(SDL_Renderer* renderer, const Camera& camera, const SDL_Rect* area = nullptr) const;
+    /// keptFloor_ brought up to `view` and copied to the render target, from its corner on; false: it can't be (nothing
+    /// is drawn).
+    bool drawKept(SDL_Renderer* renderer, const SpriteCache& sprites, int texelsPerUnit, const SDL_Rect& view) const;
 
     // HD Spell FX's water (hd_water.hpp): the Water floors drawn through fx_water over the floor
     // drawTiles has drawn, at the floor target's resolution. None of it runs with HD Spell FX off.
@@ -767,6 +798,8 @@ private:
     mutable PointGrid tileGrid_;
     mutable bool tileGridStale_ = true;
     mutable std::optional<std::vector<LightSource>> crystalLights_; ///< crystalLights, till a tile changes
+    mutable std::optional<std::vector<LightSource>> lavaGlow_;      ///< lavaGlow, likewise
+    std::vector<Unlit> unlitGlows_;
     mutable std::optional<std::vector<std::uint8_t>> openSky_;      ///< openSky, likewise
     mutable std::uint64_t openSkySerial_ = 0;
     mutable std::optional<Lamplight> lamplight_; ///< lamplight, likewise
@@ -779,12 +812,26 @@ private:
     std::vector<std::int32_t> wallByKey_;
     WallGrid wallGrid_;                     ///< walls_ by block, with them
     mutable std::vector<std::uint32_t> wallsNear_; ///< drawScene's walls near the view (wallGrid_), reused
+    std::uint32_t wallsBuilt_ = 0;
+    /// Where the server changed something of the map's objects, in blocks of 16 cells: the 3D view's, which clears them.
+    std::bitset<256> touched_;
+    void touch(const Object& o)
+    {
+        const auto block = [](float at) { return static_cast<std::size_t>(std::clamp(at / (16 * 23.0f), 0.0f, 15.0f)); };
+        touched_.set(block(o.y) * 16 + block(o.x));
+    }
     std::vector<nox::map::Wall> mapWalls_;  ///< as the map places them
     std::vector<std::uint16_t> breakable_;  ///< DestructableWalls cells (wallKey), by wall id
     std::set<std::uint16_t> breakableStanding_; ///< breakable_'s cells whose map wall stands (setWallState)
     std::vector<std::pair<std::uint16_t, bool>> secret_; ///< SecretWalls cells and "starts open", by id
     std::set<std::uint16_t> windows_;
     DoorWalls doorWalls_; ///< (loadObjects)
+    /// The map's things one leaves by that nothing shows (the 3D view's mist in the exits); `within`: to elsewhere on the same map.
+    struct WayOut {
+        float x = 0, y = 0;
+        bool within = false;
+    };
+    std::vector<WayOut> waysOut_;
     std::vector<Object> objects_;
     std::size_t drawnObjects_ = 0; ///< how many of objects_ are ever drawn: the rest, at its end, never are (neverSeen)
     std::map<std::uint32_t, std::size_t> objectIndex_; ///< objects_ by extent
@@ -884,8 +931,19 @@ private:
     /// it, so drawScene draws it, lit as what stands is.
     bool decalStands(const SceneItem& item, SpriteCache& sprites) const;
     /// The sorted scene's other floor decals drawn on `camera` (drawFloor's target's), unlit: the floor's
-    /// light goes over them after.
-    void drawFloorDecals(SDL_Renderer* renderer, const Camera& camera, SpriteCache& sprites) const;
+    /// light goes over them after. `piece`: which of the floor's pieces it is (drawFloor), -1 for a floor
+    /// that's whole. The first piece notes where each decal lies, the further ones get those that reach into them.
+    void drawFloorDecals(SDL_Renderer* renderer, const Camera& camera, SpriteCache& sprites, int piece = -1) const;
+    /// A part of the world, from nothing.
+    struct Reach {
+        float left = 1e9f;
+        float top = 1e9f;
+        float right = -1e9f;
+        float bottom = -1e9f;
+    };
+    mutable std::vector<Reach> decalReach_; ///< the decals' (drawFloorDecals)
+    mutable Reach drawnReach_;              ///< what drawSprite has drawn, while noteReach_
+    mutable bool noteReach_ = false;
     class SceneLight; ///< the light on what the scene draws, and where each is looked at for it (map_view.cpp)
     /// One of the scene's map objects or sprites (not a wall) drawn: lit at its base by `light`
     /// (of none: unlit); `inFloor`, drawn into the floor's target (no bloom: it's under everything).
@@ -899,7 +957,20 @@ private:
     /// A map object's image made (imagesComing: made before any is drawn), nothing drawn.
     void prepareSceneObject(const Object& o, SpriteCache& sprites) const;
     // drawTiles' lists, likewise.
-    mutable std::vector<std::pair<const Tile*, const Sprite*>> deferredTiles_;
+    /// A tile in view, and what it's drawn from: the sprite's texture and its place there tell its pixels
+    /// (SpriteCache::texturesLetGo).
+    struct Laid {
+        const Tile* tile = nullptr;
+        const Sprite* sprite = nullptr; ///< (this frame's; null: it has none)
+        SDL_Texture* texture = nullptr;
+        float x = 0;
+        float y = 0;
+        SDL_ScaleMode scale = SDL_SCALEMODE_NEAREST;
+        bool wet = false; ///< HD water's: the tile without the water's colour
+
+        bool sameAs(const Laid& o) const { return texture == o.texture && x == o.x && y == o.y && scale == o.scale && wet == o.wet; }
+    };
+    mutable std::vector<Laid> laid_;
     mutable std::vector<const Tile*> missedTiles_;
     mutable std::vector<const Tile*> soonTiles_;
     /// The HD floor's edge masks as blend weights, made once a map (shared with the builds on the workers).
@@ -911,6 +982,26 @@ private:
     SDL_Texture* floorTarget_ = nullptr;
     int floorTargetWidth_ = 0;
     int floorTargetHeight_ = 0;
+    /// The floor's tiles alone, as the last frame had them in view, for the next to draw only the strips that come into
+    /// view (nothing while we stand still). A tile is always drawn on whole texels, so it's the same wherever the view
+    /// is. The texture goes round: a world unit is always at the same place in it, past its right edge on at its left
+    /// again, so what stays in view stays where it is. As big as floorTarget_, and to its right and below it there's room
+    /// for the ends of the tiles that reach past the view (the relief's shader takes in a texel of them now and then).
+    /// Only where targets keep what's in them.
+    struct KeptFloor {
+        SDL_Texture* texture = nullptr; ///< (null with a size: there was no making it)
+        int width = 0;                  ///< floorTarget_'s, in texels
+        int height = 0;
+        SDL_Rect view{};     ///< the world rectangle in it (empty: nothing yet)
+        SDL_Point corner{};  ///< the world unit at its corner
+        int texelsPerUnit = 0;
+        std::vector<Laid> laid; ///< the tiles in it, as they were drawn
+        // What those go by: the map's tiles, and the textures that were there.
+        std::uint64_t tiles = 0;
+        std::uint64_t letGo = 0;
+    };
+    mutable KeptFloor keptFloor_;
+    mutable std::uint64_t tileGridBuilds_ = 0; ///< how often tileGrid_ was made: another number, other tiles
     // HD water (prepareWater): the floors that are water (by FLOR index; empty till looked), the
     // FLOR whose tiles make the base, whether the map has any, the base's offset for the map's
     // anchor, and the frame's water tiles and geometry (kept for their memory).

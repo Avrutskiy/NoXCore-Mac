@@ -383,19 +383,15 @@ std::vector<Console::Command> consoleCommands(App& app)
     c.push_back({"window", 3, "", notYet("window")});
     c.push_back({"startSoloQuest", 5, "", hostOnly});
     c.push_back({"ques", 3, "", {}}); // (as help)
-#ifndef NOX_NO_TEST_COMMANDS
-    // noxcpp's test commands on the game we host (nx help): spawn, give, god, heal, goto...
-    // (Not in release builds: NOX_TEST_COMMANDS=OFF leaves them out, so a host can't cheat.)
-    c.push_back({"nx", Console::kNoxsdl, "noxcpp's test commands on a game NoX Core hosts (nx help)", hostOnly});
-    // (Tests) a weather drawn here as a mod's nox.weather would set it, in place of the server's.
+    // A weather drawn here alone, as a mod's nox.weather would set it, in place of the server's.
     c.push_back({"weather", Console::kNoxsdl,
-                 "rain|snow|storm|fog|none [strength 0-1] [wind angle] [wind speed 0-1] [fade frames] | off: the weather drawn here (tests)",
+                 "rain|snow|storm|fog|none [strength 0-1] [wind angle] [wind speed 0-1] [fade frames] | off: weather on your own screen; off: the game's",
                  [&app, &con](const Args& a) {
                      namespace wx = nox::modes::script::weather;
                      const std::string kind = a.empty() ? std::string() : a[0];
                      if (kind == "off") {
-                         app.weatherTest.reset();
-                         con.print("weather: the server's", Yellow);
+                         app.weatherHere.reset();
+                         con.print("weather: the game's", Yellow);
                          return;
                      }
                      const wx::Kind k = kind == "rain" ? wx::Kind::Rain : kind == "snow" ? wx::Kind::Snow : kind == "storm" ? wx::Kind::Storm : kind == "fog" ? wx::Kind::Fog : wx::Kind::None;
@@ -407,9 +403,29 @@ std::vector<Console::Command> consoleCommands(App& app)
                      wx::Told told;
                      told.state = wx::make(k, number(1, 1.0), number(2, 0.0), number(3, 0.0));
                      told.fade = static_cast<std::uint16_t>(std::clamp(number(4, 0.0), 0.0, 65535.0));
-                     told.serial = (app.weatherTest ? app.weatherTest->serial : 0x80000000u) + 1;
-                     app.weatherTest = told;
-                     con.print("weather " + kind + (app.weather ? "" : " (not drawn: no GPU shaders)"), Yellow);
+                     told.serial = (app.weatherHere ? app.weatherHere->serial : 0x80000000u) + 1;
+                     app.weatherHere = told;
+                     con.print("weather " + kind + (!app.weather ? " (not drawn: no GPU shaders)" : app.weatherEffects == 0 ? " (not drawn: weather effects are off in Options)" : ""), Yellow);
+                 }});
+#ifndef NOX_NO_TEST_COMMANDS
+    // noxcpp's test commands on the game we host (nx help): spawn, give, god, heal, goto...
+    // (Not in release builds: NOX_TEST_COMMANDS=OFF leaves them out, so a host can't cheat.)
+    c.push_back({"nx", Console::kNoxsdl, "noxcpp's test commands on a game NoX Core hosts (nx help)", hostOnly});
+    // (Tests) something we carry put on or taken in hand, by its type's name.
+    c.push_back({"wear", Console::kNoxsdl, "TYPE...: puts on what we carry of it, or takes it off (tests)", [&app](const Args& a) {
+                     if (!app.live || !app.art) {
+                         return;
+                     }
+                     auto& client = app.live->client();
+                     for (const auto& name : a) {
+                         for (const auto& [netCode, item] : client.world().self().inventory) {
+                             const TypeArt* art = app.art->get(item.typeId);
+                             if (art && art->name == name) {
+                                 item.equipped ? client.unequip(netCode) : client.equip(netCode);
+                                 break;
+                             }
+                         }
+                     }
                  }});
     // (Tests) the rest of the line to the NoX Core mode we host, as its own console takes it
     // (a mod's console: "mod dd status").
@@ -612,7 +628,7 @@ std::vector<Console::Command> consoleCommands(App& app)
                            (app.shaders && app.shaders->gamma() ? "" : " (needs the GPU renderer's shaders)"),
                        Yellow);
          }},
-        {"hdimages", Console::kNoxsdl, "[on|off]: images from the HD image pack (Options' Use HD Images, --hd-images)",
+        {"hdimages", Console::kNoxsdl, "[on|off]: images from the HD image pack (Options' Art, --hd-images)",
          [&app, &con, onOff, extras](const Args& a) {
              if (app.imagePack.empty()) {
                  con.print("no image pack (video_hd.nxp beside noxcore.exe or in the game folder, or --image-pack)", Grey);
@@ -622,7 +638,7 @@ std::vector<Console::Command> consoleCommands(App& app)
              extras([on](OptionsWindow::Extras& e) { e.hdImages = on; });
              con.print(std::string("hdimages ") + (app.sprites && app.sprites->usingPack(app.imagePack) ? "on" : "off"), Yellow);
          }},
-        {"hdanimations", Console::kNoxsdl, "[on|off]: characters from the HD animation pack (Options' Use HD Animations, --hd-animations)",
+        {"hdanimations", Console::kNoxsdl, "[on|off]: characters from the HD animation pack (Options' Art, --hd-animations)",
          [&app, &con, onOff, extras](const Args& a) {
              if (app.animationPack.empty()) {
                  con.print("no animation pack (video_hd_animations.nxp beside noxcore.exe or in the game folder, or --animation-pack)", Grey);
@@ -676,7 +692,7 @@ std::vector<Console::Command> consoleCommands(App& app)
                  all.set("all");
                  con.print("lightlooks: names are " + all.text(), Grey);
              }
-             con.print("lightlooks " + app.dynamic.looks.text() + (dynamicShadowsOn(app) ? "" : " (needs dynamic shadows)"), Yellow);
+             con.print("lightlooks " + app.dynamic.looks.text() + (dynamicLightOn(app) ? "" : " (needs dynamic shadows)"), Yellow);
          }},
         {"ambientlight", Console::kNoxsdl, "[20-100|auto]: how much of a map's own light dynamic shadows leave, percent, or by the place (--ambient-light)",
          [&app, &con, extras](const Args& a) {
@@ -684,14 +700,14 @@ std::vector<Console::Command> consoleCommands(App& app)
                  extras([&a](OptionsWindow::Extras& e) { e.setAmbient(a[0]); });
              }
              const std::string now = app.dynamic.autoAmbientOn ? "auto (" + std::to_string(app.dynamic.autoAmbient.percent()) + "% here)" : std::to_string(app.dynamic.ambientLight);
-             con.print("ambientlight " + now + (dynamicShadowsOn(app) ? "" : " (needs dynamic shadows)"), Yellow);
+             con.print("ambientlight " + now + (dynamicLightOn(app) ? "" : " (needs dynamic shadows)"), Yellow);
          }},
         {"shadowdarkness", Console::kNoxsdl, "[0-100]: how dark dynamic shadows are, percent (--shadow-darkness)",
          [&app, &con, extras](const Args& a) {
              if (!a.empty()) {
                  extras([&a](OptionsWindow::Extras& e) { e.setShadowDarkness(a[0]); });
              }
-             con.print("shadowdarkness " + std::to_string(app.dynamic.shadowDarkness) + (dynamicShadowsOn(app) ? "" : " (needs dynamic shadows)"), Yellow);
+             con.print("shadowdarkness " + std::to_string(app.dynamic.shadowDarkness) + (dynamicLightOn(app) ? "" : " (needs dynamic shadows)"), Yellow);
          }},
         {"stockeffects", Console::kNoxsdl, "[on|off]: the effects' pixel shapes and sprites: Smooth Spell FX and HD FX off (--stock-effects)",
          [onOff, says, extras](const Args& a) {
@@ -763,8 +779,15 @@ std::vector<Console::Command> consoleCommands(App& app)
     };
     c.push_back(noxsdl);
     // The world in first person (view3d.hpp); not listed by help.
-    c.push_back({"view3d", Console::kNoxsdl, "[on|off] | tilt [DEGREES] | walls [PERCENT] | models [on|off]: the world in first person",
-                 [&app, &con, onOff, says](const Args& a) {
+    c.push_back({"view3d", Console::kNoxsdl, "[on|off] | tilt [DEGREES] | walls [PERCENT] | models [on|off] | above [on|off]: the world in first person",
+                 [&app, &con, onOff, says, extras](const Args& a) {
+                     if (!a.empty() && a[0] == "above") {
+                         // Options' 3D Everything.
+                         const bool on = onOff(Args(a.begin() + 1, a.end()), app.view3d.fromAbove());
+                         extras([on](OptionsWindow::Extras& e) { e.models3d = on; });
+                         says("view3d above", app.view3d.fromAbove());
+                         return;
+                     }
                      if (!a.empty() && (a[0] == "tilt" || a[0] == "walls")) {
                          // Its look: how far pictures lean back, how much taller walls stand.
                          const bool tilt = a[0] == "tilt";

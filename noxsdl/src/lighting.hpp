@@ -198,14 +198,25 @@ public:
     /// `outlines` gives those of the casters that have one (null: they're all circles and boxes), and then
     /// has the masks to draw into outlineAtlas(). `sunWalls`: what's in the sun's way instead of `walls`.
     /// The ambient light comes from all round: each thing keeps some of it off the floor right round its foot, but where
-    /// there's a sun, whose shadows start there.
+    /// there's a sun, whose shadows start there. The white lights the game gives what can be picked up take the colour of the
+    /// light they're in, and fade where there's enough of it. In the dark or the shade they're nearly as they were: they're
+    /// there to be found by.
+    /// `feetOnly`: the walls alone stop the lights, the casters have but that shade (the 3D view, which throws their
+    /// shadows itself).
     void buildShadows(std::span<const lightshadow::Segment> walls, std::span<const lightshadow::Caster> casters,
-                      ShadowOutlines* outlines = nullptr, std::span<const lightshadow::Segment> sunWalls = {});
+                      ShadowOutlines* outlines = nullptr, std::span<const lightshadow::Segment> sunWalls = {}, bool feetOnly = false);
+    /// The lights' whole sum as drawPerPixel last drew it (a float target: its colour without the things' shadows, its alpha
+    /// how bright it is with them); null: there's none.
+    SDL_Texture* summed() const { return drawnSummed_ ? sum_ : nullptr; }
+    /// The light as drawPerPixel last drew it, summed or not; null: there's none.
+    SDL_Texture* drawn() const { return !perPixel() ? nullptr : drawnSummed_ ? sum_ : target_; }
+    /// What drawAsIs shows from then on: this part of it, 0-1 (the 3D view's is of the floor, not of the screen).
+    void setShownPart(const SDL_FRect& part) { shown_ = part; }
+    float hot() const { return hot_; }
+    /// What of `view` the lights reach that are neither white nor warm (coloured light: shine.frag.hlsl), world units, after
+    /// buildShadows. Nothing (w 0): there are none.
+    SDL_FRect colouredIn(const Camera& view) const;
     /// What a thing takes of the ambient light and the glows at its foot, 0-1 each, after buildShadows.
-    struct FootShade {
-        float round = 1; ///< the soft shade round it: all where no light throws its shadow, none in the sun or right by a lamp
-        float sun = 0;   ///< an item's: as much in the shape of its shadow in the sun, which its own glow would fill
-    };
     FootShade footShade(const lightshadow::Caster& c) const;
     /// The outlines' mask atlas (ShadowOutlines::kWidth x kHeight), a render target; null with shadows off.
     SDL_Texture* outlineAtlas() const { return outlineAtlas_; }
@@ -244,6 +255,14 @@ public:
     /// rectangle, the widest first, up to out.size() of them; how many it wrote. (HD water's
     /// sheen: hd_water.hpp.)
     std::size_t pointLights(float left, float top, float right, float bottom, std::span<PointLight> out) const;
+    /// Each of the last build()'s lights as it was worked out (the 3D view's shadows: view3d_shadows.cpp).
+    template <class Fn>
+    void eachLight(Fn&& fn) const
+    {
+        for (const auto& l : resolved_) {
+            fn(l);
+        }
+    }
 
 private:
     struct Accum {
@@ -265,6 +284,7 @@ private:
         lightcone::SoftKite soft;   ///< (a cone's)
         lightcone::Cone cone;
         float swayX = 0, swayY = 0; ///< its Waver's, which buildShadows moves it by, as far as there's room
+        float stillX = 0, stillY = 0; ///< and where it would be without (after buildShadows, one with a row)
         float height = 0; ///< LightSource's, likewise its owner and whether it's live
         std::uint32_t owner = 0;
         bool live = false;
@@ -273,12 +293,20 @@ private:
         float lift = 0;        ///< how much brighter it is where it's weakest, with a row
         float fade = 0;        ///< and how fast it fades on its way in haze, for each unit
         std::uint8_t outlines = 0; ///< how many outlines it throws (buildShadows)
-        bool flame = false;    ///< it has a Waver: another light each frame
+        bool flame = false;    ///< it sways: another light each frame
         bool sameRow = false;  ///< its row has the last frame's in it, which is as this one's would be (giveRows)
         std::uint64_t key = 0; ///< what its row is made of (lightshadow::Builder::keyOf)
     };
     const Accum* at(int i, int j) const;
     Rgb sampleExact(float x, float y) const;
+    /// What there is at a place: the lights' sum without the things' shadows, and how much of it is left with them.
+    struct There {
+        Accum light;
+        float share = 1;
+    };
+    /// (`glows`: with what creatures and items give off themselves.)
+    template <class Shares, class Sky, class FromSun>
+    There lightsAt(float x, float y, bool everyLight, bool glows, Shares&& shares, Sky&& sky, FromSun&& sun) const;
     /// sampleExact's sum at (x, y), each light by `shares(light)` of it.
     /// (`sky`: how much of the sky's light gets there.)
     template <class Shares, class Sky, class FromSun>
@@ -315,6 +343,7 @@ private:
     SDL_Texture* texture_ = nullptr;
     int textureWidth_ = 0;
     int textureHeight_ = 0;
+    bool gridUp_ = false; ///< texture_ has build()'s grid_ (a floor in pieces is lit with it piece by piece)
     std::vector<Resolved> resolved_;
     /// resolved_ by where they can light (sampleExact): a grid of square cells over the view and a
     /// margin, each cell's lights (their indexes, in resolved_'s order) those whose circle (or
@@ -353,6 +382,12 @@ private:
     void giveRows();
     /// The rows that aren't as they were, into the texture.
     bool uploadRows();
+    /// So many of halves_'s rows from `first` on, into the texture by a buffer that's kept (SDL_UpdateTexture makes one each
+    /// time, which takes longer than all the rest). False: it can't be done so.
+    bool copyRows(std::size_t first, std::size_t rows);
+    SDL_Renderer* shadowRenderer_ = nullptr;
+    SDL_GPUTransferBuffer* rowBuffer_ = nullptr;
+    std::size_t rowBufferRows_ = 0; ///< how many it has room for
     // The rows, kept from frame to frame: most lights stand still among things that do.
     std::vector<lightshadow::Ray> rays_;
     std::vector<std::uint16_t> halves_; ///< the rows as the texture has them
@@ -376,6 +411,8 @@ private:
     std::vector<Cut> cuts_;
     std::vector<std::uint32_t> glowing_; ///< buildShadows': the owners of the items' glows, in order
     void setLook();
+    /// The items' white lights coloured (buildShadows), with the lights' rows built.
+    void colourGlows();
     float hot_ = 0;
     BounceLight* bounce_ = nullptr;
     Sun* sun_ = nullptr;
@@ -387,6 +424,7 @@ private:
     bool ambientShaded_ = false; ///< there are some this frame
     std::array<float, 4> view_{}; ///< build()'s camera's: left, top, right, bottom
     SDL_GPURenderState* skyBlur_ = nullptr;
+    SDL_FRect shown_{0, 0, 1, 1}; ///< setShownPart's
     bool drawnSummed_ = false; ///< drawPerPixel last drew into sum_, not target_
 };
 

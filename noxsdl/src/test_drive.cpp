@@ -4,6 +4,7 @@
 #include "text_wrap.hpp"
 
 #include "noxcore/net/messages.hpp"
+#include "noxcore/server/map_vote.hpp"
 #include "noxcore/things/object_class.hpp"
 
 #include <algorithm>
@@ -73,6 +74,12 @@ void pickupTest(App& app)
 /// if the server had sent them (the test server's maps have no shopkeepers).
 void fakeScreen(App& app, int which)
 {
+#ifndef NOX_NO_TEST_COMMANDS
+    if (which == App::kFakeMatchStats) {
+        fakeMatchStats(app);
+        return;
+    }
+#endif
     auto& client = app.live->client();
     // The message of the day closed, out of the screen's way.
     const auto motdAway = [&app] {
@@ -230,6 +237,11 @@ SDL_Event scriptedMouseEvent(const App::ScriptedMouse& m)
         e.motion.y = m.y;
         return e;
     }
+    if (m.action == 9) {
+        e.type = SDL_EVENT_MOUSE_WHEEL;
+        e.wheel.y = m.y;
+        return e;
+    }
     e.type = m.action % 2 == 1 ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
     e.button.button = m.action >= 3 ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
     e.button.down = m.action % 2 == 1;
@@ -352,6 +364,9 @@ void runGameTests(App& app, bool inGame)
         } else {
             SDL_Event e = scriptedMouseEvent(m);
             SDL_PushEvent(&e);
+            if (m.action == 9) {
+                app.testMouse.reset(); // (the mouse left where it was)
+            }
         }
     }
     if (inGame) {
@@ -367,6 +382,10 @@ void runGameTests(App& app, bool inGame)
         if (which == 3) {
             app.fakeScreen = 4; // the offer a second later
         }
+    }
+    if (app.fakeVoteEndMs != 0 && SDL_GetTicks() >= app.fakeVoteEndMs) {
+        app.fakeVoteEndMs = 0; // (--fake-match-stats' vote decided: its result shows)
+        client.payloadForTest(nox::server::mapvote::closeMessage(nox::server::MapVote::Kind::EndOfMatch, 0), static_cast<std::uint32_t>(SDL_GetTicks()));
     }
     if (inGame && app.castTest && app.autoDone && SDL_GetTicks() - app.inGameSinceMs > 2500) {
         const std::uint32_t spell = std::exchange(app.castTest, 0);

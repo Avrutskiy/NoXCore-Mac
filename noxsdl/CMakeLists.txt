@@ -122,6 +122,7 @@ add_executable(noxsdl WIN32
     src/mod_hotkeys.cpp
     src/mod_images.cpp
     src/spell_set_keys.cpp
+    src/view3d_keys.cpp
     src/summon_window.cpp
     src/trade_screens.cpp
     src/baked_shadow.cpp
@@ -192,6 +193,9 @@ add_executable(noxsdl WIN32
     src/minimap.cpp
     src/map_thumbnail.cpp
     src/map_vote_window.cpp
+    src/match_stats_fake.cpp
+    src/match_stats_page.cpp
+    src/match_stats_plan.cpp
     src/motd_window.cpp
     src/discon_window.cpp
     src/movie_player.cpp
@@ -229,6 +233,31 @@ add_executable(noxsdl WIN32
     src/view3d.cpp
     src/view3d_gpu.cpp
     src/view3d_models.cpp
+    src/view3d_pack.cpp
+    src/view3d_store.cpp
+    src/view3d_shadows.cpp
+    src/view3d_assets.cpp
+    src/view3d_lava.cpp
+    src/view3d_light.cpp
+    src/view3d_fire.cpp
+    src/view3d_above.cpp
+    src/view3d_exits.cpp
+    src/view3d_mist.cpp
+    src/view3d_fog.cpp
+    src/view3d_water.cpp
+    src/view3d_spells.cpp
+    src/view3d_spell_looks.cpp
+    src/view3d_weather.cpp
+    src/view3d_sky.cpp
+    src/view3d_sky_pass.cpp
+    src/view3d_figures.cpp
+    src/view3d_people.cpp
+    src/view3d_worn.cpp
+    src/view3d_skyline.cpp
+    src/view3d_farlight.cpp
+    src/view3d_far.cpp
+    src/view3d_beyond.cpp
+    src/view3d_bridges.cpp
     src/view3d_app.cpp
     src/sky_light.cpp
     src/contact_shade.cpp
@@ -236,6 +265,7 @@ add_executable(noxsdl WIN32
     src/auto_ambient.cpp
     src/relief.cpp
     src/bounce_light.cpp
+    src/glow_lights.cpp
     src/ground_mist.cpp
     src/outdoors.cpp
     src/sun.cpp
@@ -338,10 +368,15 @@ set(NOXSDL_SHADERS
     # nox.weather's rain, snow, storm and wind (weather.cpp), and the haze of its fog and snow (air_light.cpp).
     weather.frag haze.frag
     # Dynamic shadows' extra looks (src/light_looks.hpp).
-    contact.frag relief.frag relief_who.frag relief_edge.frag light_way.frag bounce.frag mist.frag sun.frag
-    view3d_scene.frag view3d_material.frag view3d_particle.frag
-    # The 3D view's vertex shader (view3d_gpu.cpp draws with its own pipelines, not SDL's).
-    view3d_scene.vert)
+    contact.frag relief.frag relief_who.frag relief_edge.frag light_way.frag shine.frag bounce.frag mist.frag sun.frag
+    view3d_scene.frag view3d_material.frag view3d_particle.frag view3d_model.frag view3d_sight.frag
+    view3d_lava.frag view3d_fire.frag view3d_sky.frag view3d_mist.frag view3d_fog.frag view3d_spell.frag view3d_weather.frag view3d_figure.frag view3d_figure_shadowed.frag view3d_figure_flat.frag
+    view3d_far.frag view3d_far_shadowed.frag view3d_water.frag view3d_water_shadowed.frag view3d_water_bed.frag view3d_water_bed_shadowed.frag view3d_far.vert
+    # And its shadows (view3d_shadows.cpp).
+    view3d_way.frag view3d_scene_shadowed.frag view3d_material_shadowed.frag view3d_model_shadowed.frag view3d_shadow_solid.frag view3d_shadow_cut.frag
+    # The 3D view's vertex shaders (view3d_gpu.cpp and view3d_store.cpp draw with their own pipelines, not SDL's).
+    view3d_scene.vert view3d_model.vert view3d_fire.vert view3d_sky.vert view3d_mist.vert view3d_spell.vert view3d_weather.vert view3d_scene_shadowed.vert view3d_shadow_model.vert view3d_shadow_flat.vert
+    view3d_figure.vert view3d_figure_flat.vert view3d_shadow_figure.vert)
 
 # shaders/<shader>.hlsl compiled to <format> (dxil, spv) by `compiler` and embedded as
 # kShader_<name>_<format>: <name> is a fragment shader's own name, view3d_scene_vert the vertex
@@ -354,6 +389,7 @@ function(noxsdl_add_shader shader format)
     string(REPLACE "." "_" stem "${shader}")
     set(cpp ${CMAKE_CURRENT_BINARY_DIR}/shaders/${stem}_${format}.cpp)
     string(REGEX REPLACE "\\.frag$" "" name "${shader}")
+    string(REPLACE "_shadowed" "" plain "${shader}") # (the shader it includes)
     string(REPLACE "." "_" name "${name}")
     if(shader MATCHES "\\.vert$")
         set(dxil_profile vs_6_0)
@@ -375,7 +411,7 @@ function(noxsdl_add_shader shader format)
         OUTPUT ${bin}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/shaders
         COMMAND ${compile}
-        DEPENDS ${src} ${NOXSDL_SHADER_PARTS}
+        DEPENDS ${src} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${plain}.hlsl ${NOXSDL_SHADER_PARTS}
         COMMENT "Compiling ${shader}.hlsl"
         VERBATIM
     )
@@ -424,6 +460,9 @@ target_link_libraries(noxsdl PRIVATE nox::core nox::modes SDL3::SDL3 nox_warning
 # Luau's analysis library: the mod editor's diagnostics (src/editor/mod_analysis.cpp). noxsdl's
 # alone: the hosts, the server and the modes library never link it.
 target_link_libraries(noxsdl PRIVATE Luau.Analysis)
+# zstd: the 3D view's asset pack (src/view3d_pack.cpp).
+target_link_libraries(noxsdl PRIVATE libzstd_static)
+target_include_directories(noxsdl SYSTEM PRIVATE "${zstd_SOURCE_DIR}/lib")
 # The built-in modes' UIs (modes/<id>/mode.cmake: NOX_MODE_UI_SOURCES, NOX_MODE_UI_IDS), compiled
 # here with noxsdl's own headers, registered by builtin_mode_uis.cpp (mode_ui.hpp).
 get_property(NOX_MODE_UI_SOURCES GLOBAL PROPERTY NOX_MODE_UI_SOURCES)

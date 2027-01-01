@@ -7,12 +7,14 @@
 #include "cursor.hpp"
 #include "draw_scale.hpp"
 #include "effects_draw.hpp"
+#include "glow_lights.hpp"
 #include "light_occluders.hpp"
 #include "light_receivers.hpp"
 #include "mana_glow.hpp"
 
 #include "pending_look.hpp"
 #include "player_art.hpp"
+#include "render_target.hpp"
 #include "wall_slot.hpp"
 
 #include "noxcore/client/state_draw.hpp"
@@ -272,6 +274,7 @@ void MapView::setObjects(const nox::map::MapFile& map)
     creatures_.clear();
     objectIndex_.clear();
     lights_.clear();
+    unlitGlows_.clear();
     sounds_.clear();
     doors_.clear();
     loadObjects(map);
@@ -287,6 +290,7 @@ void MapView::loadObjects(const nox::map::MapFile& map)
     const nox::things::ModifierDb& modifiers = *modifiers_;
     const ObjectSet objectSet = objectSet_;
     doorWalls_.reset();
+    waysOut_.clear();
     openSky_.reset();
     lamplight_.reset();
     // Top-level objects only: inventory records follow their owner and aren't drawn.
@@ -326,6 +330,11 @@ void MapView::loadObjects(const nox::map::MapFile& map)
             }
         }
         const TypeArt* a = art.get(name->second);
+        if (const std::uint32_t classes = def ? nox::things::thingClasses(*def) : 0;
+            (classes & (nox::things::ObjectClass::Exit | nox::things::ObjectClass::Transporter)) && (!a || !a->still)) {
+            const auto& h = xfers[root.record].header;
+            waysOut_.push_back({h.x, h.y, (classes & nox::things::ObjectClass::Exit) == 0});
+        }
         if (!a) {
             continue;
         }
@@ -337,6 +346,8 @@ void MapView::loadObjects(const nox::map::MapFile& map)
 
         if (a->classes & nox::things::ObjectClass::Light) {
             addMapLight(*a, xfers[root.record], records[root.record].data.size(), clientLoaded);
+        } else if (glowsUnlit(*a)) {
+            unlitGlows_.push_back({header.x, header.y, header.extent});
         }
 
         const bool plate = a->drawFn == DrawFn::PressurePlate;
@@ -633,6 +644,37 @@ const std::vector<LightSource>& MapView::crystalLights() const
     return *crystalLights_;
 }
 
+const std::vector<LightSource>& MapView::lavaGlow() const
+{
+    if (!lavaGlow_) {
+        std::vector<SDL_FPoint> lava;
+        for (const Tile& t : tiles_) {
+            if (t.floor < things_.floors.size() && isLava(things_.floors[t.floor].name)) {
+                lava.push_back({t.x + kHalf, t.y + kHalf});
+            }
+        }
+        lavaGlow_ = lavaLights(lava);
+    }
+    return *lavaGlow_;
+}
+
+bool MapView::moltenIn(const Camera& view) const
+{
+    constexpr float kRound = 160; // (a light of the lava's stands for tiles up to 100 off; and a tile's edges)
+    if (std::ranges::any_of(lavaGlow(), [&](const LightSource& l) {
+            return l.x > view.left() - kRound && l.x < view.right() + kRound && l.y > view.top() - kRound && l.y < view.bottom() + kRound;
+        })) {
+        return true;
+    }
+    static thread_local std::vector<std::uint32_t> walls;
+    walls.clear();
+    wallGrid_.findAround(view.left(), view.top(), view.right(), view.bottom(), kRound, walls);
+    return std::ranges::any_of(walls, [&](std::uint32_t index) {
+        const std::size_t material = walls_[index].material;
+        return material < things_.walls.size() && hasEmbers(things_.walls[material].name);
+    });
+}
+
 const Lamplight& MapView::lamplight() const
 {
     if (!lamplight_) {
@@ -658,6 +700,7 @@ void MapView::tilesNear(float left, float top, float right, float bottom) const
     if (tileGridStale_ || tileGrid_.size() != tiles_.size()) {
         tileGrid_.build(tiles_.size(), [&](std::size_t i) { return std::pair{tiles_[i].x, tiles_[i].y}; });
         tileGridStale_ = false;
+        ++tileGridBuilds_;
     }
     tileGrid_.find(left, top, right, bottom, near_);
 }
@@ -782,6 +825,7 @@ void MapView::setStatics(const std::map<std::uint16_t, nox::client::StaticObject
         const auto it = objectIndex_.find(extent);
         Object* o = it == objectIndex_.end() ? nullptr : &objects_[it->second];
         if (o) {
+            touch(*o);
             o->enabled = s.enabled.value_or(o->enabled);
             o->frame = s.frame ? s.frame : o->frame;
             o->lockMark = s.lockMark.value_or(o->lockMark);
@@ -882,6 +926,7 @@ void MapView::setDoorAngles(const std::map<std::uint16_t, std::uint8_t>& angles,
     const auto turn = [&](Object& o, std::uint8_t value) {
         const auto angle = static_cast<std::uint8_t>(value & 31);
         turned = turned || *o.doorAngle != angle;
+        touch(o);
         o.doorAngle = angle;
     };
     const std::size_t from = doorAnglesSeen_.count;
@@ -972,7 +1017,7 @@ void MapView::sightBlockers(std::vector<SightMap::Blocker>& out, const std::set<
 
 bool MapView::goesWithoutShadow(const Object& o, SpriteCache& sprites) const
 {
-    return withoutShadows_ && o.look == 0 && (castsShadow(*o.art, sprites) || shadowOfCaster(*o.art, *art_, sprites));
+    return withoutShadows_ && o.look == 0 && losesPaintedShadow(*o.art, *art_, sprites);
 }
 
 std::int32_t MapView::pictureOf(const Object& o, const nox::things::ImageRef& ref, SpriteCache& sprites) const
@@ -1016,6 +1061,7 @@ void MapView::setWallState(const std::set<std::uint16_t>& destroyed, const std::
     }
     // (The only place walls_ changes: a map loaded, setWalls, and every change the server sends.)
     wallGrid_.build(walls_);
+    ++wallsBuilt_;
 }
 
 void MapView::setTile(int gx, int gy, const nox::map::FloorTile* tile)
@@ -1031,6 +1077,7 @@ void MapView::setTile(int gx, int gy, const nox::map::FloorTile* tile)
     const auto it = tileIndex_.find(key);
     tileGridStale_ = true; // (tiles_ changes below)
     crystalLights_.reset();
+    lavaGlow_.reset();
     openSky_.reset();
     lamplight_.reset();
     // HD water's look over the tiles (once scanned): this place's water taken out, and put back
@@ -1231,6 +1278,12 @@ void MapView::drawSprite(SDL_Renderer* renderer, SpriteCache& sprites, const Cam
 {
     SDL_FRect dst = frame ? camera.frameToScreen(x, y, s.offsetX, s.offsetY, s.width, s.height)
                           : camera.toScreen(x + s.offsetX, y + s.offsetY, s.width, s.height);
+    if (noteReach_) {
+        Reach& r = drawnReach_;
+        const float all = drawScale != 1.0f ? 1e9f : 0.0f; // (scaled: anywhere)
+        r = {std::min(r.left, x + s.offsetX - all), std::min(r.top, y + s.offsetY - all), std::max(r.right, x + s.offsetX + s.width + all),
+             std::max(r.bottom, y + s.offsetY + s.height + all)};
+    }
     if (drawScale != 1.0f) {
         // (A mode's draw scale: about its drawable's pivot, or without one the image's middle.)
         drawscale::Point pivot{dst.x + dst.w / 2, dst.y + dst.h / 2};
@@ -1356,7 +1409,7 @@ public:
         : light_(light), shadowed_(light && light->shadowed()), receivers_(view, view.things_, sprites, eyeX, eyeY)
     {
     }
-    /// Whether it's dynamic shadows' light.
+    /// Whether it's dynamic shadows' light, in which what can be picked up is lit as anything else.
     bool shadowed() const { return shadowed_; }
     /// The light at (x, y); none: full bright.
     Rgb at(float x, float y) const { return light_ ? light_->sample(x, y) : Rgb{255, 255, 255}; }
@@ -1624,6 +1677,7 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
         sortScene(camera, sprites, extra, liveCodes, sight);
     }
     sceneSorted_ = false;
+    const SpriteCache::OneLook oneLook(sprites);
     // (The floor's decals drawn into the floor already, lit with it: drawFloor after sortScene.)
     const bool decalsInFloor = std::exchange(decalsInFloor_, false);
     // (From the player's side of the walls: the sight's eye, as a shaken camera may be past one.)
@@ -1713,6 +1767,10 @@ void MapView::drawScene(SDL_Renderer* renderer, const Camera& camera, SpriteCach
             if (relief_) {
                 std::tie(stand_, standRight_) = Relief::wallStand(w.x, w.y, dir);
                 standSplit_ = w.x * kWallCell + 11.5f;
+                stand_.embers = hasEmbers(things_.walls[w.material].name);
+                if (standRight_) {
+                    standRight_->embers = stand_.embers;
+                }
             }
             drawSprite(renderer, sprites, camera, *s, x, y, lightOnIt, columns.first, columns.second,
                        translucent ? 0x80 : 255, false, 1e9f, look, look ? sprites.indexOf(image.image) : -1);
@@ -1808,20 +1866,41 @@ bool MapView::decalStands(const SceneItem& item, SpriteCache& sprites) const
     return art && castsSlightly(*art, sprites);
 }
 
-void MapView::drawFloorDecals(SDL_Renderer* renderer, const Camera& camera, SpriteCache& sprites) const
+void MapView::drawFloorDecals(SDL_Renderer* renderer, const Camera& camera, SpriteCache& sprites, int piece) const
 {
     const auto group = scene::groups(std::span<const SceneItem>(sceneItems_), [](const SceneItem& i) { return i.sortY; });
-    if (imagesComing(camera, sprites)) {
+    const SpriteCache::OneLook oneLook(sprites);
+    if (piece <= 0 && imagesComing(camera, sprites)) {
         for (std::size_t i = group.hangingsEnd; i < group.decalsEnd; ++i) {
             if (sceneItems_[i].object) {
                 prepareSceneObject(*sceneItems_[i].object, sprites);
             }
         }
     }
+    if (piece == 0) {
+        decalReach_.assign(group.decalsEnd - group.hangingsEnd, {-1e9f, -1e9f, 1e9f, 1e9f}); // (anywhere, till it's known)
+    }
     SceneLight unlit(*this, sprites, nullptr, camera.x, camera.y);
     for (std::size_t i = group.hangingsEnd; i < group.decalsEnd; ++i) {
-        if (!decalStands(sceneItems_[i], sprites)) {
-            drawSceneThing(renderer, camera, sprites, sceneItems_[i], unlit, true);
+        const SceneItem& item = sceneItems_[i];
+        if (piece > 0) {
+            constexpr float kOver = 8; // (its place is snapped to a whole texel)
+            const Reach& r = decalReach_[i - group.hangingsEnd];
+            if (r.left > camera.right() + kOver || r.right < camera.left() - kOver || r.top > camera.bottom() + kOver ||
+                r.bottom < camera.top() - kOver) {
+                continue;
+            }
+        }
+        if (decalStands(item, sprites)) {
+            continue;
+        }
+        // (Known only of what drawSprite alone draws.)
+        noteReach_ = piece == 0 && (item.extra ? !item.extra->draw
+                                               : item.object && !item.object->plate && item.object->art->drawFn != DrawFn::BlackPowder);
+        drawnReach_ = {};
+        drawSceneThing(renderer, camera, sprites, item, unlit, true);
+        if (std::exchange(noteReach_, false) && drawnReach_.left <= drawnReach_.right) {
+            decalReach_[i - group.hangingsEnd] = drawnReach_;
         }
     }
 }
@@ -1903,7 +1982,8 @@ void MapView::drawSceneThing(SDL_Renderer* renderer, const Camera& camera, Sprit
         objectReach_ = std::max({objectReach_, -x0, x0 + s->width, -y0, y0 + s->height});
         // A light source that's on is drawn full bright, not lit (a white light); one drawn into
         // the floor is lit with it.
-        const bool selfLit = frozen || ((o.art->classes & nox::things::ObjectClass::Light) && o.enabled);
+        // (Most that can be picked up is one, to be found by: dynamic shadows light it as anything else.)
+        const bool selfLit = frozen || ((o.art->classes & nox::things::ObjectClass::Light) && o.enabled && !(o.art->foundByWhite && light.shadowed()));
         const auto status = frozen ? std::nullopt : statusLight(buffs, static_cast<std::uint32_t>(std::max(time_, 0.0)), soloGame_);
         if (selfLit || status) {
             stand_ = {};
@@ -2266,6 +2346,9 @@ MapView::~MapView()
     if (floorTarget_) {
         SDL_DestroyTexture(floorTarget_);
     }
+    if (keptFloor_.texture) {
+        SDL_DestroyTexture(keptFloor_.texture);
+    }
 }
 
 void MapView::drawFloor(SDL_Renderer* renderer, const Camera& screen, SpriteCache& sprites, LightMap* light,
@@ -2276,6 +2359,13 @@ void MapView::drawFloor(SDL_Renderer* renderer, const Camera& screen, SpriteCach
     // water: the floor as sharp as the screen shows it, the same on every map.
     if (relief_) {
         relief_->begin();
+        tilesNear(screen.left() - kCell - 1, screen.top() - kCell - 1, screen.right() + 1, screen.bottom() + 1);
+        for (const std::uint32_t index : near_) {
+            const Tile& t = tiles_[index];
+            if (t.floor < things_.floors.size() && isLava(things_.floors[t.floor].name)) {
+                relief_->lava(t.x, t.y);
+            }
+        }
     }
     const bool water = prepareWater(renderer, sprites);
     const float kTexelsPerUnit = std::clamp(std::ceil(screen.zoom), 1.0f, 4.0f);
@@ -2296,6 +2386,7 @@ void MapView::drawFloor(SDL_Renderer* renderer, const Camera& screen, SpriteCach
     const bool pieces = tw > kMaxFloorTarget || th > kMaxFloorTarget;
     const int pieceWidth = pieces ? static_cast<int>(kMaxFloorTarget / kTexelsPerUnit) : width;
     const int pieceHeight = pieces ? static_cast<int>(kMaxFloorTarget / kTexelsPerUnit) : height;
+    int piece = pieces ? 0 : -1;
     for (int py = 0; py < height; py += pieceHeight) {
         for (int px = 0; px < width; px += pieceWidth) {
             const int pw = pieces ? std::min(pieceWidth, width - px) : width;
@@ -2331,12 +2422,13 @@ void MapView::drawFloor(SDL_Renderer* renderer, const Camera& screen, SpriteCach
             SDL_SetRenderTarget(renderer, floorTarget_);
             SDL_SetRenderDrawColor(renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
             SDL_RenderClear(renderer);
-            drawTiles(renderer, local, sprites, hd, water, light);
+            const SDL_Rect view{static_cast<int>(left), static_cast<int>(top), width, height};
+            drawTiles(renderer, local, sprites, hd, water, light, pieces ? nullptr : &view);
             // The floor's decals the scene's sort found, as the game blits them into its tile buffer:
             // part of the floor, its light (either way) over them as over the tiles.
             if (sceneSorted_) {
                 Relief* const relief = std::exchange(relief_, nullptr); // (part of the floor, which it's given whole)
-                drawFloorDecals(renderer, local, sprites);
+                drawFloorDecals(renderer, local, sprites, piece);
                 relief_ = relief;
             }
             // A per-pixel light map goes on at the screen's resolution below; otherwise its overlay goes onto the floor target.
@@ -2357,6 +2449,7 @@ void MapView::drawFloor(SDL_Renderer* renderer, const Camera& screen, SpriteCach
                 const float y0 = (ptop - screen.top()) * screen.zoom;
                 dst = {x0, y0, (pleft + static_cast<float>(pw) - screen.left()) * screen.zoom - x0,
                        (ptop + static_cast<float>(ph) - screen.top()) * screen.zoom - y0};
+                ++piece;
             }
             SDL_RenderTexture(renderer, floorTarget_, &src, &dst);
             if (relief_ && !pieces) {
@@ -2497,7 +2590,7 @@ bool MapView::prefetchOriginals(const Camera& camera, SpriteCache& sprites, std:
 // the SD tile is drawn only if they don't come in time); the tiles just past the view are asked
 // for after that, ahead of being seen, so walking rarely waits.
 void MapView::drawTiles(SDL_Renderer* renderer, const Camera& camera, SpriteCache& sprites, bool hd, bool water,
-                        const LightMap* light) const
+                        const LightMap* light, const SDL_Rect* kept) const
 {
     waterTiles_.clear();
     constexpr float kAhead = 2 * kCell;       // asked for this far past the view
@@ -2505,16 +2598,11 @@ void MapView::drawTiles(SDL_Renderer* renderer, const Camera& camera, SpriteCach
     const bool pack = sprites.usingPack() && hd;
     const bool wait = pack && sprites.waitsForHd();
     const float ahead = wait ? kAhead : 0;
-    // The tiles are drawn once their images are all made (drawDeferred), so the new ones go up
+    // The tiles are drawn once their images are all made (drawLaid), so the new ones go up
     // together instead of in an upload between draws each.
-    auto& deferred = deferredTiles_;
-    deferred.clear();
-    const auto drawDeferred = [&] {
-        for (const auto& [t, s] : deferred) {
-            noxsdl::drawSprite(renderer, *s, nullptr, camera.toScreen(t->x, t->y, kTilePixels, kTilePixels));
-        }
-        deferred.clear();
-    };
+    laid_.clear();
+    // (A session's pending edits, and images still to come, aren't kept.)
+    bool keep = kept && pendingHideTiles_.empty() && pendingTiles_.empty();
     // The map editor's make budget (setFloorMakeBudget): past it, a tile whose image isn't made yet
     // waits for a later frame.
     const std::uint64_t makeUntil = floorMakeBudgetMs_ > 0 ? SDL_GetTicksNS() + static_cast<std::uint64_t>(floorMakeBudgetMs_ * 1e6) : 0;
@@ -2523,9 +2611,7 @@ void MapView::drawTiles(SDL_Renderer* renderer, const Camera& camera, SpriteCach
         if (s && wet) {
             // HD water's composite: the tile without the water's colour, the water added after
             // (drawWater) through the share beside it.
-            const float n = s->rect.h;
-            const SDL_FRect dry{0, 0, n, n};
-            noxsdl::drawSprite(renderer, *s, &dry, camera.toScreen(t.x, t.y, kTilePixels, kTilePixels));
+            laid_.push_back({&t, s, s->texture, s->rect.x, s->rect.y, s->scale, true});
             waterTiles_.emplace_back(&t, s);
             return;
         }
@@ -2533,21 +2619,23 @@ void MapView::drawTiles(SDL_Renderer* renderer, const Camera& camera, SpriteCach
             // (an upscaled tile, its texture larger than the 46 units it covers)
         } else if (t.edges.empty() && t.look == 0) {
             if (const auto* ref = floorRef(t.floor, t.variant)) {
-                if (overBudget() && !sprites.cached(sprites.indexOf(*ref))) {
+                if (makeUntil != 0 && !sprites.cached(sprites.indexOf(*ref)) && overBudget()) {
+                    keep = false;
                     return;
                 }
                 s = sprites.get(*ref);
             }
         } else {
-            if (overBudget() && !sprites.cachedComposite(t.key)) {
-                return;
+            s = sprites.compositeAt(t.sdHint);
+            if (!s) {
+                if (overBudget() && !sprites.cachedComposite(t.key)) {
+                    keep = false;
+                    return;
+                }
+                s = edgedTile(t, sprites);
             }
-            s = edgedTile(t, sprites);
         }
-        if (!s) {
-            return;
-        }
-        deferred.emplace_back(&t, s);
+        laid_.push_back(s ? Laid{&t, s, s->texture, s->rect.x, s->rect.y, s->scale, false} : Laid{&t});
     };
     sprites.clearAsked(); // (only what this frame asks for is waited for)
     auto& missed = missedTiles_;
@@ -2557,6 +2645,7 @@ void MapView::drawTiles(SDL_Renderer* renderer, const Camera& camera, SpriteCach
     // (The tiles near the view from the tile grid: those a walk of them all keeps, in its order.)
     tilesNear(camera.left() - ahead - kCell - 1, camera.top() - ahead - kCell - 1, camera.right() + ahead + 1,
               camera.bottom() + ahead + 1);
+    std::optional<SpriteCache::OneLook> oneLook(std::in_place, sprites);
     for (const std::uint32_t index : near_) {
         const Tile& t = tiles_[index];
         if (!cellInView(t.x, t.y, camera, ahead)) {
@@ -2578,6 +2667,7 @@ void MapView::drawTiles(SDL_Renderer* renderer, const Camera& camera, SpriteCach
         }
         draw(t, s, wet);
     }
+    oneLook.reset();
     // A session's pending tiles over the places left out (not waited for: the SD composite till
     // the HD one is in).
     for (const Tile& t : pendingTiles_) {
@@ -2588,7 +2678,10 @@ void MapView::drawTiles(SDL_Renderer* renderer, const Camera& camera, SpriteCach
     }
     // Up to 3 rounds (a tile's pixels in, its composite is asked for: another round), sharing one
     // deadline: a frame never stops longer than kWaitMs for its floor.
-    drawDeferred(); // (before any wait for the workers)
+    if (!keep || !missed.empty() || !drawKept(renderer, sprites, static_cast<int>(camera.zoom), *kept)) {
+        drawLaid(renderer, camera); // (before any wait for the workers)
+    }
+    laid_.clear();
     const std::uint64_t deadline = SDL_GetTicks() + kWaitMs;
     const auto left = [&] {
         const std::uint64_t now = SDL_GetTicks();
@@ -2609,13 +2702,147 @@ void MapView::drawTiles(SDL_Renderer* renderer, const Camera& camera, SpriteCach
     for (const Tile* t : missed) {
         draw(*t, nullptr); // (not in time: as they are)
     }
-    drawDeferred();
+    drawLaid(renderer, camera);
+    oneLook.emplace(sprites);
     for (const Tile* t : soon) {
         hdTile(*t, sprites, nullptr, water && hd && waterOf(*t) != 0); // (asked for, not waited for)
     }
+    oneLook.reset();
     if (water) {
         drawWater(renderer, camera, light);
     }
+}
+
+void MapView::drawLaid(SDL_Renderer* renderer, const Camera& camera, const SDL_Rect* area) const
+{
+    const auto reaches = [&](const Tile& t) {
+        return !area || (t.x < static_cast<float>(area->x + area->w) && t.x + kTilePixels > static_cast<float>(area->x) &&
+                         t.y < static_cast<float>(area->y + area->h) && t.y + kTilePixels > static_cast<float>(area->y));
+    };
+    for (const bool wet : {true, false}) {
+        for (const Laid& l : laid_) {
+            if (l.wet != wet || !l.sprite || !reaches(*l.tile)) {
+                continue;
+            }
+            const float n = l.sprite->rect.h;
+            const SDL_FRect dry{0, 0, n, n};
+            noxsdl::drawSprite(renderer, *l.sprite, wet ? &dry : nullptr, camera.toScreen(l.tile->x, l.tile->y, kTilePixels, kTilePixels));
+        }
+    }
+}
+
+bool MapView::drawKept(SDL_Renderer* renderer, const SpriteCache& sprites, int texelsPerUnit, const SDL_Rect& view) const
+{
+    KeptFloor& k = keptFloor_;
+    if (k.width != floorTargetWidth_ || k.height != floorTargetHeight_) {
+        if (k.texture) {
+            SDL_DestroyTexture(k.texture);
+        }
+        k = {};
+        k.width = floorTargetWidth_;
+        k.height = floorTargetHeight_;
+        if (keepsTargets(renderer)) {
+            constexpr int kEnds = kTilePixels * 4; // (a tile's, at the most texels a unit)
+            k.texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, k.width + kEnds, k.height + kEnds);
+        }
+        if (k.texture) {
+            SDL_SetTextureBlendMode(k.texture, SDL_BLENDMODE_NONE);
+            SDL_SetTextureScaleMode(k.texture, SDL_SCALEMODE_NEAREST);
+        }
+    }
+    // (One whose upload failed is drawn once it has gone up.)
+    if (!k.texture || !std::ranges::all_of(laid_, [](const Laid& l) { return !l.sprite || l.sprite->ready(); })) {
+        return false;
+    }
+    // (Both lists are in the map's order.)
+    const auto asDrawn = [&] {
+        auto was = k.laid.begin();
+        for (const Laid& l : laid_) {
+            while (was != k.laid.end() && was->tile < l.tile) {
+                ++was;
+            }
+            if (was != k.laid.end() && was->tile == l.tile && !was->sameAs(l)) {
+                return false;
+            }
+        }
+        return true;
+    };
+    // What stays: where the last view and this one meet, with the tiles there as they were drawn.
+    SDL_Rect stays{};
+    if (k.texelsPerUnit != texelsPerUnit || k.tiles != tileGridBuilds_ || k.letGo != sprites.texturesLetGo() ||
+        !SDL_GetRectIntersection(&k.view, &view, &stays) || !asDrawn()) {
+        stays = {};
+        k.view = {};
+        k.corner = {view.x, view.y};
+        k.texelsPerUnit = texelsPerUnit;
+    }
+    // A rectangle of the world in the pieces the texture has it in, each with its place there.
+    const int across = k.width / texelsPerUnit;
+    const int down = k.height / texelsPerUnit;
+    const auto placeOf = [](int from, int round) { return (from % round + round) % round; };
+    const auto inPieces = [&](const SDL_Rect& r, const auto& each) {
+        for (int y = r.y, h = 0; y < r.y + r.h; y += h) {
+            const int atY = placeOf(y - k.corner.y, down);
+            h = std::min(r.y + r.h - y, down - atY);
+            for (int x = r.x, w = 0; x < r.x + r.w; x += w) {
+                const int atX = placeOf(x - k.corner.x, across);
+                w = std::min(r.x + r.w - x, across - atX);
+                each(SDL_Rect{x, y, w, h}, atX * texelsPerUnit, atY * texelsPerUnit);
+            }
+        }
+    };
+    // The ends of what reaches past the view, to the right of it and below it.
+    const auto ends = [&](const auto& each) {
+        each(SDL_Rect{view.x + view.w, view.y, kTilePixels, view.h + kTilePixels}, across * texelsPerUnit, 0);
+        each(SDL_Rect{view.x, view.y + view.h, view.w, kTilePixels}, 0, down * texelsPerUnit);
+    };
+    if (!SDL_RectsEqual(&k.view, &view)) {
+        SDL_Texture* const target = SDL_GetRenderTarget(renderer);
+        SDL_SetRenderTarget(renderer, k.texture);
+        SDL_BlendMode blend = SDL_BLENDMODE_NONE;
+        SDL_GetRenderDrawBlendMode(renderer, &blend);
+        SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_NONE);
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
+        const auto draw = [&](const SDL_Rect& world, int atX, int atY) {
+            // (Every tile that reaches into it, in the order they lie on one another, cut at its sides.)
+            const SDL_Rect at{atX, atY, world.w * texelsPerUnit, world.h * texelsPerUnit};
+            SDL_SetRenderClipRect(renderer, &at);
+            SDL_RenderFillRect(renderer, nullptr);
+            // (The world unit at the texture's corner, were it all as this piece is.)
+            Camera camera;
+            camera.zoom = static_cast<float>(texelsPerUnit);
+            camera.viewWidth = camera.viewHeight = 0;
+            camera.x = static_cast<float>(world.x - atX / texelsPerUnit);
+            camera.y = static_cast<float>(world.y - atY / texelsPerUnit);
+            drawLaid(renderer, camera, &world);
+        };
+        if (SDL_RectEmpty(&stays)) {
+            inPieces(view, draw);
+        } else {
+            // Above it and below it, the view's whole width; then on either side of it.
+            inPieces({view.x, view.y, view.w, stays.y - view.y}, draw);
+            inPieces({view.x, stays.y + stays.h, view.w, view.y + view.h - (stays.y + stays.h)}, draw);
+            inPieces({view.x, stays.y, stays.x - view.x, stays.h}, draw);
+            inPieces({stays.x + stays.w, stays.y, view.x + view.w - (stays.x + stays.w), stays.h}, draw);
+        }
+        ends(draw);
+        SDL_SetRenderClipRect(renderer, nullptr);
+        SDL_SetRenderDrawBlendMode(renderer, blend);
+        SDL_SetRenderTarget(renderer, target);
+        k.view = view;
+        k.tiles = tileGridBuilds_;
+        k.letGo = sprites.texturesLetGo();
+        k.laid = laid_;
+    }
+    const auto copy = [&](const SDL_Rect& world, int atX, int atY) {
+        const auto t = static_cast<float>(texelsPerUnit);
+        const SDL_FRect from{static_cast<float>(atX), static_cast<float>(atY), static_cast<float>(world.w) * t, static_cast<float>(world.h) * t};
+        const SDL_FRect to{static_cast<float>(world.x - view.x) * t, static_cast<float>(world.y - view.y) * t, from.w, from.h};
+        SDL_RenderTexture(renderer, k.texture, &from, &to);
+    };
+    inPieces(view, copy);
+    ends(copy);
+    return true;
 }
 
 bool MapView::scanWater(SpriteCache& sprites)

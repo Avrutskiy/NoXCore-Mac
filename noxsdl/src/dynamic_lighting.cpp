@@ -47,11 +47,16 @@ void DynamicLighting::keepLooks(App& app, bool on)
             look = std::make_unique<Look>(renderer_, *shaders_, with...);
         }
     };
+    // (The 3D view has its own relief, and its own sun.)
+    const bool flat = !app.view3d.drawsWorld();
     keep(contactShade, on && looks.contact, white_);
-    keep(relief, on && looks.relief);
+    keep(relief, on && flat); // (coloured light and molten rock are part of it)
+    if (relief) {
+        relief->setShapes(looks.relief);
+    }
     keep(bounceLight, on && looks.bounce);
-    keep(groundMist, on && looks.mist);
-    keep(sun, on && looks.sun);
+    keep(groundMist, on && (flat || app.view3d.flat()) && looks.mist);
+    keep(sun, on && flat && looks.sun);
 }
 
 void DynamicLighting::keepAir(bool wanted)
@@ -77,11 +82,13 @@ void DynamicLighting::clear()
     autoAmbient.clear();
 }
 
-bool dynamicShadowsOn(const App& app) { return app.lighting && app.light.perPixel() && app.light.shadows() && !app.view3d.active(); }
+bool dynamicLightOn(const App& app) { return app.lighting && app.light.perPixel() && app.light.shadows(); }
+
+bool dynamicShadowsOn(const App& app) { return dynamicLightOn(app) && !app.view3d.drawsWorld(); }
 
 Rgb dynamicAmbient(App& app, Rgb map)
 {
-    if (!dynamicShadowsOn(app)) {
+    if (!dynamicLightOn(app)) {
         return map;
     }
     DynamicLighting& d = app.dynamic;
@@ -100,7 +107,7 @@ Rgb dynamicAmbient(App& app, Rgb map)
 void dynamicLights(App& app, std::vector<LightSource>& lights, Rgb mapAmbient, Rgb ambient, const WeatherFx* weather)
 {
     DynamicLighting& d = app.dynamic;
-    const bool on = dynamicShadowsOn(app);
+    const bool on = dynamicLightOn(app);
     d.keepLooks(app, on);
     const double time = app.view->time();
     if (on) {
@@ -158,7 +165,7 @@ void buildShadows(App& app, const std::set<std::uint32_t>& liveCodes, const Sigh
     ShadowOutlines& outlines = app.dynamic.outlines;
     occluders.gather(app, liveCodes, sight, area);
     app.light.buildShadows(occluders.walls(), occluders.casters(), &outlines, occluders.highWalls());
-    outlines.draw(app.renderer, app.light.outlineAtlas());
+    outlines.draw(app.renderer, app.light.outlineAtlas(), app.light.shadowTableMade());
     if (!contact) {
         return;
     }
@@ -190,21 +197,26 @@ void beginDynamicLighting(App& app, const std::set<std::uint32_t>& liveCodes, co
     }
     app.light.setBounce(bounce);
     app.view->setBounce(bounce);
-    app.view->setRelief(on ? d.relief.get() : nullptr);
+    // (Only where there's something for it to show: without its shapes most places have none.)
+    const bool shows = on && d.relief && (d.looks.relief || app.light.colouredIn(app.camera).w > 0 || app.view->moltenIn(app.camera));
+    if (d.relief && !shows) {
+        d.relief->begin();
+    }
+    app.view->setRelief(shows ? d.relief.get() : nullptr);
 }
 
-void drawRelief(App& app)
+void drawRelief(App& app, const SightMap* sight)
 {
     DynamicLighting& d = app.dynamic;
     if (d.relief && dynamicShadowsOn(app)) {
-        d.relief->draw(app.renderer, app.camera, app.light, d.bounceLight.get());
+        d.relief->draw(app.renderer, app.camera, app.light, d.bounceLight.get(), sight ? sight->mask() : nullptr, *app.sprites);
     }
 }
 
 void drawAir(App& app, LightMap* light, const SightMap* sight, WeatherFx* weather)
 {
     DynamicLighting& d = app.dynamic;
-    const bool on = dynamicShadowsOn(app);
+    const bool on = dynamicLightOn(app);
     const AirLight::Haze haze = weather ? weather->air(on) : AirLight::Haze{};
     d.keepAir((on && d.groundMist) || (weather && (weather->drawn() || haze.thick > 0)));
     AirLight* const airLight = d.airLight.get();

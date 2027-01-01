@@ -5,11 +5,13 @@
 //   frame      from the state's animation; every layer uses the body's frame
 //   order      body; then weapons before armour when facing away (AnimDir 0, 1, 2, 3 or 6, except
 //              in GREAT_SWORD_STRIKE), armour before weapons otherwise
-//   armour     the cloak first when facing south (AnimDir 6-8) outside RUN, AXE_STRIKE,
-//              HAMMER_STRIKE and RAISE_SHIELD, else last; the other pieces in class-bit order,
+//   armour     (noxcpp) the cloak always after the other armour, in every state and direction;
+//              the other pieces before it in class-bit order,
 //              shirts hidden under a wizard robe; a shield in order unless facing away (AnimDir 0,
 //              3, 6, 7), then after everything (the round shield if both are set)
-//   weapons    weapon class bits 2-26 in order (the flag and quiver are drawn apart)
+//   weapons    weapon class bits 2-26 in order (the flag is drawn apart)
+//   quiver     (noxcpp) on the back, which the game leaves out: over the clothes when the back or a side is
+//              seen, else right after the body, whose clothes go over it; under a cloak not at all
 //   colours    the game keeps one set of material colours while drawing the stack. The body sets
 //              slots 1-6 to the player's hair, goatee, white, beard, mustache and skin colours
 //              (Plr_InitColors + PlayerDraw). An armour or weapon layer whose item was
@@ -29,7 +31,7 @@
 //              player state; none of the player's swaps (SNEAK) and, if that state has
 //              no frames, nothing at all is drawn (no IDLE in its place)
 //   order      the same armour and weapon functions, which test the drawable's own state (the
-//              monster's) for the cloak and the weapons-first order (PlayerLook::drawableState)
+//              monster's) for the weapons-first order (PlayerLook::drawableState)
 //   colours    the body's slots 1-6 are the record's six colours in order; while its poison
 //              level is exactly 1, each gets 100 more green; frozen and invulnerable as a player
 //   overhead   the skull (enchantment 16) and crown (30); no name, no team dot, no flag
@@ -45,6 +47,7 @@
 #include "noxcore/things/draw.hpp"
 #include "noxcore/things/modifier.hpp"
 #include "noxcore/things/thing_db.hpp"
+#include "noxcore/video/image_pack.hpp"
 
 #include <array>
 #include <cstdint>
@@ -67,7 +70,19 @@ struct PlayerLayer {
     /// (FrameBlend; the DrawSpec's own): for a pack's in-betweens (in_between.hpp). Null: held.
     const nox::things::ImageRef* next = nullptr;
     float phase = 0;
+    /// Its state's number among the player's, and the frame, with the next (the 3D view's figures go by them).
+    std::uint8_t state = 0;
+    std::uint8_t frame = 0, nextFrame = 0;
+    float nextPhase = 0; ///< (0: held)
 };
+
+/// The quiver on the back in the player states the game has no images of it for, from a pack that has them by
+/// name ("NewPlayer/<STATE>/QUIVER/<direction>/<frame>": pack_export.hpp), by state.
+struct PackQuiver {
+    std::array<std::optional<nox::things::PlayerPart>, nox::things::kPlayerStates.size()> states;
+};
+/// `pack`'s, looked through once (as it's opened).
+PackQuiver packQuiver(const nox::video::ImagePackReader& pack);
 
 struct PlayerLook {
     std::uint32_t armorEquip = 0;
@@ -85,7 +100,12 @@ struct PlayerLook {
     /// (noxcpp) The layers are the HD animations' (App::hdPlayerArt), whose bow has the body in front of it
     /// cut out: facing left it's drawn over the clothes, which would hide the half across them.
     bool hdArt = false;
+    const PackQuiver* packQuiver = nullptr; ///< (with hdArt) the animations' pack's quiver, where the game has none
 };
+
+/// The quiver's class bit, and whether one is seen on the back (a cloak hangs over it).
+inline constexpr std::uint32_t kQuiverBit = 2;
+bool showsQuiver(const PlayerLook& look);
 
 /// The layers to draw, back to front, for a player in `pose`.
 std::vector<PlayerLayer> playerLayers(const nox::things::DrawSpec& draw, const Pose& pose, const PlayerLook& look);
@@ -127,6 +147,8 @@ std::vector<SpriteCache::Materials> layerMaterials(const std::vector<PlayerLayer
                                                    const nox::client::PlayerEntry* player,
                                                    const nox::things::ModifierDb& modifiers, std::uint32_t buffs = 0,
                                                    std::uint32_t frame = 0);
+/// (noxcpp) The colours of the quiver on a player's back, which has pictures in some states only; none: it isn't seen (showsQuiver).
+std::optional<SpriteCache::Materials> quiverMaterials(const PlayerLook& look, const Wearer& wearer, const nox::things::ModifierDb& modifiers);
 /// The same for any wearer (an NPC's: npcWearer).
 std::vector<SpriteCache::Materials> layerMaterials(const std::vector<PlayerLayer>& layers, const Wearer& wearer,
                                                    const nox::things::ModifierDb& modifiers, std::uint32_t buffs = 0,

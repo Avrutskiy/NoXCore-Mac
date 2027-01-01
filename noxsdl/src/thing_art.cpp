@@ -54,6 +54,9 @@ const nox::things::ImageRef* frameAt(const std::vector<nox::things::ImageRef>& f
     if (blend && step.phase > 0) {
         *blend = {&frames[step.next], step.phase};
     }
+    if (blend) {
+        blend->laps = step.laps;
+    }
     return &frames[step.frame];
 }
 
@@ -149,7 +152,8 @@ AnimationStep animationStep(nox::things::AnimPlayback kind, std::size_t frames, 
         if (!round && whole >= frames - 1) {
             return AnimationStep{frames - 1, frames - 1, 0};
         }
-        return AnimationStep{whole % frames, (whole + 1) % frames, static_cast<float>(at - static_cast<double>(whole))};
+        return AnimationStep{whole % frames, (whole + 1) % frames, static_cast<float>(at - static_cast<double>(whole)),
+                             static_cast<std::uint32_t>(whole / frames)};
     };
     if (frames == 0) {
         return {};
@@ -166,15 +170,16 @@ AnimationStep animationStep(nox::things::AnimPlayback kind, std::size_t frames, 
         return running((pose.netCode + std::max(0.0, pose.time)) / step, true);
     case nox::things::AnimPlayback::Slave: {
         // The server steps it, a frame each `step`: on its way to the next one till that's overdue.
+        const double each = pose.frameTime > 0 ? pose.frameTime : step;
         const std::size_t frame = pose.variant % frames;
         const double gone = pose.time - pose.frameSince;
         const bool last = pose.frameWay > 0 ? frame + 1 == frames : frame == 0;
-        if (pose.frameWay == 0 || last || gone <= 0 || gone >= step + kFrameLate) {
+        if (pose.frameWay == 0 || last || gone <= 0 || gone >= each + kFrameLate) {
             return held(frame);
         }
         // (Overdue: at the last moment before it.)
         constexpr double kAlmost = 1.0 - 1.0 / 1024;
-        return {frame, pose.frameWay > 0 ? frame + 1 : frame - 1, static_cast<float>(std::min(gone / step, kAlmost))};
+        return {frame, pose.frameWay > 0 ? frame + 1 : frame - 1, static_cast<float>(std::min(gone / each, kAlmost))};
     }
     case nox::things::AnimPlayback::Random: {
         // A new random frame every game frame in the game; a fixed hash here, so it only changes
@@ -527,6 +532,7 @@ const std::optional<TypeArt>& ThingArt::entry(std::string_view name)
                 a.visibleEnable = (a.classes & nox::things::ObjectClass::VisibleEnable) != 0;
                 // (Candles and lanterns are what's turned on and off of the things with a weight; the burning torch isn't, the others don't burn.)
                 a.foundByGlow = (a.classes & nox::things::ObjectClass::Pickup) && !a.visibleEnable && a.name != "TorchInventory";
+                a.foundByWhite = a.foundByGlow && std::ranges::min(a.lightColor) >= 200;
                 a.floorDecal = scene::floorDecal(a.below, a.editorOnly, a.drawName, a.classes, allowOverlap, noCollide, ownerVisible);
                 a.fades = nox::client::drawFades(a.drawName);
                 // (By its kind: a type a mod or content pack made like one of these looks as it.)

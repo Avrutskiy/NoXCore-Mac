@@ -62,12 +62,18 @@ public:
     Rgb ambient(Rgb base, bool shadows);
     /// The rest of the flash, as ambient() last left it: a light from the sky. Nullopt: there's none now.
     const std::optional<SkyLight::Source>& flash() const { return flashLight_; }
+    /// The light ambient() was last given, and lightning's now: how bright (0-1), and the way its shadows fall.
+    Rgb fair() const { return fair_; }
+    float lightning() const { return flash_; }
+    float lightningWay() const { return flashAngle_; }
     /// With dynamic shadows: how much the air scatters the lights, 0-1.
     float haze() const;
     /// How much of the sky it hides, 0-1.
     float cover() const;
     /// What hangs in the air: fog, and with dynamic shadows what snow and rain show of the lights.
     AirLight::Haze air(bool shadows) const;
+    /// How much dust the wind drives over the ground just now, 0-1.2.
+    float dust() const;
     /// Over the world and under the HUD, in `camera`'s space. `lit`: the light pass took
     /// ambient() (else the storm's dark and the flashes are laid over the view here). `sight`
     /// (null: everything seen): weather only over the ground that's seen. `airLight`: the softened light over
@@ -137,6 +143,7 @@ private:
     float flashPower_ = 1;
     float flashAngle_ = 0; ///< the way its shadows fall: radians from down the screen
     std::optional<SkyLight::Source> flashLight_;
+    Rgb fair_{255, 255, 255};
     bool doubleFlash_ = false;
     float thunderIn_ = 0;        ///< seconds till the thunder (while pending)
     bool thunderPending_ = false;

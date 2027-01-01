@@ -5,6 +5,7 @@
 #include "app.hpp"
 #include "draw_scale.hpp"
 #include "friend_dot.hpp"
+#include "glow_lights.hpp"
 #include "light_receivers.hpp"
 #include "mode_ui.hpp"
 #include "name_plate.hpp"
@@ -443,8 +444,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
     // shadow painted into it.
     const bool dynamicShadows = dynamicShadowsOn(app);
     const auto withoutShadow = [&](const TypeArt& a, const nox::client::Drawable& d) {
-        return dynamicShadows && !(d.buffs & kEnchantInvisible) &&
-               (castsShadow(a, *app.sprites) || shadowOfCaster(a, *app.art, *app.sprites));
+        return dynamicShadows && !(d.buffs & kEnchantInvisible) && losesPaintedShadow(a, *app.art, *app.sprites);
     };
     const auto picture = [&](const nox::things::ImageRef& image, const TypeArt& a, const nox::client::Drawable& d, bool tinted) {
         const std::int32_t index = app.sprites->indexOf(image);
@@ -454,6 +454,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
     const auto floating = [&](std::uint16_t nc) { return std::ranges::find(floaters, nc) != floaters.end(); };
     const auto damageNumbers = [&](std::uint16_t nc, const nox::client::Drawable& d, const TypeArt& a, const auto& p) {
         overlay(nc, d, a, p.x, p.y, p.z, [&app, nc](SDL_Renderer*, const Camera&) { app.damageShown.push_back(nc); });
+        out.back().words = true;
     };
     // Each drawable: skip what isn't drawn, follow its animation state, test it against the mouse, then draw it
     // by kind: an NPC, a player, or anything else.
@@ -556,18 +557,26 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
             // A creature that looks around as it stands: its head is the client's to turn, from
             // the server's frame as it came to stand (client/state_draw.hpp).
             const auto step = static_cast<std::uint32_t>(std::max(time, 0.0)) / nox::client::kLookAroundStep;
-            App::LookPick pick{step, {.frame = d.frame.value_or(0)}};
+            const auto stepped = [&app](nox::client::LookAround look) {
+                nox::client::lookAroundStep(look, look.waits() ? nox::util::uniform_int_distribution<int>(0, 100)(app.rng) : 0);
+                return look;
+            };
+            App::LookPick pick;
             if (const auto it = app.looks.find(netCode); it != app.looks.end()) {
                 pick = it->second;
-            }
-            if (pick.step != step) {
-                pick.step = step;
-                nox::client::lookAroundStep(
-                    pick.look, pick.look.waits() ? nox::util::uniform_int_distribution<int>(0, 100)(app.rng) : 0);
+                if (pick.step != step) {
+                    pick = {step, pick.next, stepped(pick.next)};
+                }
+            } else {
+                const nox::client::LookAround look{.frame = d.frame.value_or(0)};
+                pick = {step, look, stepped(look)};
             }
             looks[netCode] = pick;
             pose.variant = static_cast<std::uint8_t>(pick.look.frame);
-            pose.frameWay = 0; // (held: the server's timing isn't its)
+            // (Its own timing, not the server's.)
+            pose.frameWay = static_cast<std::int8_t>(static_cast<int>(pick.next.frame) - static_cast<int>(pick.look.frame));
+            pose.frameSince = static_cast<double>(step) * nox::client::kLookAroundStep;
+            pose.frameTime = nox::client::kLookAroundStep;
         }
         auto p = app.interpolator.position(netCode, d);
         // A script mode's draw scale on it (App::modeDrawScales: nox.setDrawScale), for its body's
@@ -644,6 +653,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
                 pose.share = modeAnimShare(*modeAnim, n);
             }
         }
+        const std::uint8_t mapDirection = pose.direction;
         pose.direction = app.view3d.seenDirection(pose.direction, p.x, p.y); // (the 3D view: as its eye sees it)
         const float x = p.x - a->halfWidth;
         const float y = p.y - a->halfHeight - a->z - p.z;
@@ -694,6 +704,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
             const auto frame = static_cast<std::uint32_t>(time);
             std::vector<PlayerLayer> layers;
             std::vector<SpriteCache::Materials> materials;
+            std::optional<SpriteCache::Materials> quiver;
             if (npc && body) {
                 // Its player state, worked out once a game frame as the game draws it.
                 auto& pick = picks[netCode];
@@ -724,11 +735,13 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
                 PlayerLook look{npc->armorEquip, npc->weaponEquip, d.buffs};
                 look.drawableState = drawableState;
                 look.hdArt = app.hdPlayerArt;
+                look.packQuiver = &app.packQuiver;
                 layers = playerLayers(body->draw, npcPose, look);
                 if (dynamicShadows) {
                     app.dynamic.outlines.look(netCode, {a, &body->draw, npcPose, look, drawScale});
                 }
                 materials = layerMaterials(layers, npcWearer(*npc), app.modifiers, d.buffs, frame);
+                quiver = quiverMaterials(look, npcWearer(*npc), app.modifiers);
             }
             Anchor anchor{p.x, p.y, x, y, std::nullopt, d.typeId, p.z, d.direction, d.buffs, d.animState, false,
                           effectsShown(client, netCode, d)};
@@ -745,6 +758,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
             const auto ghost = ghostLook(client, netCode, d);
             if (!(ghost && ghost->alpha == 0)) {
                 float clipBottom = 1e9f;
+                const std::size_t from = out.size();
                 // (Between two frames: the HD pack's in-betweens, all its layers' or none.)
                 const auto between = blue ? std::nullopt : inBetweenLayers(*app.sprites, layers, materials, withoutShadow(*a, d));
                 for (std::size_t i = 0; i < layers.size(); ++i) {
@@ -773,6 +787,8 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
                         }
                     }
                 }
+                app.view3d.notePerson(out, from, netCode, mapDirection, layers, materials,
+                                      {.mono = blue ? std::optional<std::array<std::uint8_t, 3>>{{0, 0xA0, 0xFF}} : std::nullopt, .quiver = quiver});
             }
             // Over it, as over a player but always (drawn apart from the drawable draw, so even unseen):
             // the skull (enchantment 16) and crown (30), and the column of a creature we watch;
@@ -793,6 +809,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
         if (a->draw.kind == nox::things::DrawKind::Player) {
             PlayerLook look{d.armorEquip, d.weaponEquip, d.buffs};
             look.hdArt = app.hdPlayerArt;
+            look.packQuiver = &app.packQuiver;
             const nox::client::PlayerEntry* player = nullptr;
             std::optional<NamePlate> plateHere;
             const auto frame = static_cast<std::uint32_t>(time);
@@ -885,6 +902,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
             // Below the floor (riding an elevator down): every layer cut at the line the first one's
             // bottom makes, its depth up from where it's drawn (client_drawImg_bbb).
             float clipBottom = 1e9f;
+            const std::size_t bodyFrom = out.size();
             // Between two frames of its animation: the HD pack's in-betweens, all its layers' or none.
             const auto between = inBetweenLayers(*app.sprites, layers, materials, withoutShadow(*a, d));
             for (std::size_t i = 0; i < layers.size(); ++i) {
@@ -902,6 +920,9 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
                     }
                 }
             }
+            app.view3d.notePerson(out, bodyFrom, netCode, mapDirection, layers, materials,
+                                  {.own = netCode == client.netCode(), .observer = player && (player->status & 1),
+                                   .quiver = quiverMaterials(drawn, playerWearer(player), app.modifiers)});
             if (layers.empty()) {
                 unsprited.push_back({p.x, p.y - p.z});
             }
@@ -915,6 +936,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
             if (plateHere && ((app.font && app.namePlates) || plateHere->pencil)) {
                 overlay(netCode, d, *a, p.x, p.y, p.z,
                         [&app, plate = std::move(*plateHere)](SDL_Renderer*, const Camera&) { drawNamePlate(app, plate); });
+                out.back().words = true;
             }
             enchantments(anchor, netCode, d, *a, true);
             continue;
@@ -963,7 +985,8 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
         // anything frozen in one colour, blue and unlit; an invulnerable creature lit blue /
         // white by turns (not in solo games), an afraid one grey.
         std::optional<Rgb> light;
-        if (a->classes & nox::things::ObjectClass::Light) {
+        // (Most that can be picked up is one, to be found by: dynamic shadows light it as anything else.)
+        if ((a->classes & nox::things::ObjectClass::Light) && !(dynamicShadows && a->foundByWhite)) {
             light = kUnlit; // a light source, on: unlit, full bright
         }
         const bool creature = (a->classes & nox::things::ObjectClass::Monster) != 0;
@@ -998,6 +1021,12 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
             // floor's decals under the other BELOW things.
             out.push_back({a->floorDecal ? p.y - MapView::kFloorDecal : a->below ? p.y - MapView::kBelow : p.y, x, y, s, p.x, p.y});
             out.back().image = app.sprites->indexOf(*image);
+            out.back().picture = image;
+            out.back().blend = blend;
+            if (colours && a->drawFn == DrawFn::Flag) {
+                out.back().dyes = {(*colours)[1], (*colours)[3]};
+            }
+            const std::size_t bodyAt = out.size() - 1;
             scaled(out.back()); // (and the image drawn over it, below: a copy of this one, its pivot too)
             out.back().bloom = (a->classes & nox::things::ObjectClass::Light) != 0; // light sources bloom
             out.back().light = light;
@@ -1079,6 +1108,14 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
                     out.push_back(second);
                 }
             }
+            if (a->drawFn == DrawFn::Monster || a->drawFn == DrawFn::Maiden) {
+                app.view3d.noteCreature(out, bodyAt, netCode, d.typeId, mapDirection, *a, pose, image, blend, colours ? &*colours : nullptr,
+                                        {.mono = caged.count(netCode) || (d.buffs & kFrozen) ? std::optional<std::array<std::uint8_t, 3>>{{0, 0xA0, 0xFF}} : std::nullopt});
+            } else if (a->classes & nox::things::ObjectClass::Pickup) {
+                app.view3d.noteItem(out, bodyAt, d.typeId, *a, colours ? &*colours : nullptr);
+            } else if (a->draw.kind == nox::things::DrawKind::Animate) {
+                app.view3d.noteActor(out, bodyAt, netCode, d.typeId, *a, image, blend);
+            }
         }
         // MonsterDraw's (and so MaidenDraw's) last, once its state has frames, even for a far
         // ghost or an invisible creature it didn't draw: the column beside a creature we watch,
@@ -1112,6 +1149,7 @@ std::vector<MapView::SceneSprite> liveSprites(App& app, std::vector<SDL_FPoint>&
         // FlagDraw's team name over the flag (drawFlagLabels).
         if (a->drawFn == DrawFn::Flag && app.font && app.namePlates && (client.world().game().gameFlags & 0x80)) {
             overlay(netCode, d, *a, p.x, p.y, p.z, [&app, netCode](SDL_Renderer*, const Camera&) { app.flagLabels.push_back(netCode); });
+            out.back().words = true;
         }
         // The DRAW functions the effects draw (magic and missiles' glows, pixies, spider spit,
         // waypoints: Effects::drawDrawables).
@@ -1532,12 +1570,20 @@ std::vector<LightSource> frameLights(App& app, const std::set<std::uint32_t>& li
             out.push_back(ml.at(frame)); // ColorLights animate their colour and intensity
         }
     }
-    const bool dynamicShadows = dynamicShadowsOn(app);
+    const bool dynamicShadows = dynamicLightOn(app);
     SpellLights spells(app, lit, sight); // (dynamic shadows' say in them)
     app.effects->moveBeamLights(dynamicShadows, sight);
     app.effects->lights(out, app.light.perPixel(), dynamicShadows); // per-pixel: the glows light the ground too
     spells.fromEdge(out);
+    if (dynamicShadows) {
+        addGlowLights(out, *app.view, app.things, app.view->time(), lit);
+    }
     if (!app.live) {
+        for (const MapView::Unlit& u : dynamicShadows ? std::span(app.view->unlitGlows()) : std::span<const MapView::Unlit>()) {
+            out.push_back(generatorLight(u.x, u.y, u.extent));
+            out.back().owner = LightSource::mapOwner(u.extent);
+            out.back().live = false;
+        }
         return out;
     }
     for (auto& [id, ui] : app.modeUis) {
@@ -1628,6 +1674,13 @@ std::vector<LightSource> frameLights(App& app, const std::set<std::uint32_t>& li
             light.intensity = (a->subclasses & 1) ? 25.0f : (a->subclasses & 2) ? 35.0f : (a->subclasses & 4) ? 45.0f : 0.0f;
             light.glow = true;
             light.shadowless = true;
+        }
+        if (dynamicShadows && light.intensity == 0 && glowsUnlit(*a) && !lies(*a, d.animState, d.xStatus)) {
+            const std::uint32_t owner = light.owner;
+            const bool live = light.live;
+            light = generatorLight(p.x, p.y, netCode);
+            light.owner = owner;
+            light.live = live;
         }
         spells.change(light, netCode, d, *a, p.x, p.y, p.z);
         // A negative intensity is an anti-light: it darkens.

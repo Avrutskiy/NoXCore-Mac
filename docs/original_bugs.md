@@ -1981,7 +1981,7 @@ differences from the original are in [vanilla_deviations.md](vanilla_deviations.
   server's outfit table).
 - **Effect:** a client's picture of a solo warrior's starting sword has its material in its
   quality's place and no material, till an equip report replaces it.
-- **Ours:** client::World::resetOutfit writes the same {Material1, 0xFF, 0xFF, 0xFF}.
+- **Ours:** fixed (VD-101): client::World::resetOutfit writes both, each in its place.
 
 ### OB-172: The Advanced window's weapon and armour boxes: bits counted, not lines
 - **Where:** objlst.wnd's checkboxes: box k shows bit (first line shown + k), stepping past bits
@@ -3007,3 +3007,19 @@ differences from the original are in [vanilla_deviations.md](vanilla_deviations.
   only a mod's whole thing.bin could.
 - **Ours:** a number missing reads 0 (ZSIZE's top then raised to its bottom): nox::things::thingZSize
   and noxsdl's pick::readExtent. The game's values are memory, nothing to match.
+
+### OB-452: A chest can lay an item half behind a wall
+- **Where:** the chest's drop picks three spots on its side and asks only whether a wall cuts off the way from
+  the chest to the middle of each. A spot that ends right at a wall passes.
+- **Effect:** the item lies half in the wall or behind it. Mostly seen with crypt chests: they have no facing, so
+  their spots turn with the opener and can end anywhere (War04b, the crypt with two chests in a nook).
+- **Ours:** fixed (vanilla_deviations.md, VD-98): such a spot counts as cut off.
+
+### OB-453: A cloak's collar hides under a tunic, breastplate or robe facing south
+- **Where:** PlayerDraw and NPCDraw, facing AnimDirs 6-8, draw the cloak first, under the other
+  armour, in every state but RUN, AXE_STRIKE, HAMMER_STRIKE and RAISE_SHIELD (for an NPC the test
+  reads its creature state, not the player state it is drawn in).
+- **Effect:** a player or NPC wearing a cloak with a tunic, breastplate or robe loses the cloak's
+  collar facing down, down-left or down-right while standing, walking, attacking and most else; it
+  shows only while running and in those three strikes, so it flickers on and off.
+- **Ours:** fixed (vanilla_deviations.md, VD-102): the cloak is always drawn over the other armour.

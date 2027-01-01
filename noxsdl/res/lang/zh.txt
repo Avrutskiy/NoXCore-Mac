@@ -5418,6 +5418,48 @@ title_called = 地图投票：多数同意则立即更换地图
 title_next = 投票选择下一张地图
 votes[other] = {n} 票
 
+[game.match_stats]
+assists = 助攻
+assists_what[other] = 助攻 {n} 次
+ball_time = 持球 {time}
+best_helper = 最佳助手
+best_helper_what[other] = 助攻 {n} 次，治疗 {healed}
+captures = 夺旗
+carried = 持旗时间
+crowned = 戴冠时间
+damage_done = 造成伤害
+damage_taken = 承受伤害
+deaths = 死亡
+flag_runner = 夺旗先锋
+flag_runner_what[other] = 夺旗 {n} 次，持旗 {time}
+flag_time = 持旗 {time}
+goals = 进球
+healed = 治疗
+kills = 击杀
+longest_reign = 在位最久
+longest_reign_what = 戴冠 {time}
+monsters = 怪物
+most_damage = 伤害最高
+most_damage_what = 造成 {amount}
+most_healed = 治疗最多
+most_healed_what = 治疗 {amount}
+most_kills = 击杀最多
+most_kills_what[other] = 击杀 {n} 次
+most_monsters = 怪物猎手
+most_monsters_what[other] = 消灭 {n} 只怪物
+next_page = {key}：下一页
+over = 比赛结束
+returns = 夺回
+score = 得分
+team_total = 队伍
+team_won = {team}队赢得了本回合！
+thousands = ,
+time_left = 剩余 {time}
+title = 比赛统计
+top_scorer = 最佳射手
+top_scorer_what[other] = 进球 {n} 个，持球 {time}
+with_ball = 持球时间
+
 [game.pad.button]
 bottom = 下方按键
 circle = 圆圈
@@ -5459,6 +5501,12 @@ trap_set = 陷阱组 {n}
 [input]
 noxcore_section = NoX Core
 replay_keep = 保留本局录像
+view3d_back = 向后走
+view3d_forward = 向前走
+view3d_left = 向左走
+view3d_right = 向右走
+view3d_section = 3D 视角
+view3d_toggle = 3D 视角开/关
 
 [input_mode]
 controller = 手柄
@@ -5820,6 +5868,7 @@ stage = 第 {n} 阶段
 [options]
 ambient_light = 环境光 {percent}%
 controller = 手柄
+field_of_view = 3D 视角 {degrees}°
 interface_size = HUD x{size}
 language = 语言
 language_restart = 重启后生效
@@ -5828,12 +5877,26 @@ mouse_speed_3d = 3D 鼠标 x{speed}
 shadow_darkness = 阴影 {percent}%
 text_size = 文字 x{size}
 
+[options.animations]
+fps30 = 30 FPS
+fps60 = 60 FPS
+off = 关闭
+
+[options.art]
+animations_only = 仅高清动画
+everything = 全部高清
+images = 高清图像
+models = 全部 3D
+original = 原版画面
+
 [options.display]
 fullscreen = 全屏
 fullscreen_windowed = 全屏窗口
 windowed = 窗口化
 
 [options.label]
+animations = 流畅动画
+art = 画面
 display = 显示
 lighting = 光照
 smoothing = 平滑
@@ -5857,8 +5920,6 @@ bounced_light = 反射光
 colour_blind = 色盲配色
 exact_maths = 原版精确运算
 frame_rate = 帧率
-hd_animations = 使用高清动画
-hd_images = 使用高清图像
 hd_spell_fx = 高清特效
 kill_feed = 击杀信息
 light_in_air = 空气中的光
@@ -5880,6 +5941,15 @@ more = 更多
 
 [options.tip]
 ambient_light = 使用动态阴影时，远离灯火处地图自身的光：\n从 20% 到全部。\n+ 调暗：光源、法术和阴影更突出。\n- 调暗：远离光源的东西更难看清。\n- 开启自动环境光或未使用动态阴影时为灰色不可用。
+animations = 在高清动画的画面之间补上中间帧：所有角色的动作\n更流畅，速度不变。\n- 需要高清动画。
+animations_fps30 = 30 FPS：动作以每秒 30 张画面绘制。
+animations_fps60 = 60 FPS：动作以每秒 60 张画面绘制，挥剑也一样。\n- 处理器的负担略有增加。
+animations_off = 关闭：每个动作的画面数与原版游戏相同。
+art = 游戏所用的画面：原版的，或已安装的包中的\n（放在 noxcore.exe 旁或游戏文件夹中）。\n- 没有高清图像包（video_hd.nxp）或高清动画包\n  （video_hd_animations.nxp）时为灰色不可用。
+art_everything = 全部高清：角色也使用高清动画包。\n- 占用更多显存。
+art_images = 高清图像：世界、物品和菜单使用高清图像包。\n角色动作与原版相同。
+art_models = 全部 3D：世界和其中的一切以 3D 模型显示，\n仍从上方观看。没有模型的使用现有最好的图像。\n- 显卡负担更重。
+art_original = 原版画面：所有图像与原版相同。
 auto_ambient = 把明亮的地方调暗，有灯火照明之处调得更多，\n昏暗的地方保持不变。代替环境光滑块生效。\n+ 在每张地图上，光、法术和阴影都更醒目。\n- 远离光源的地方更难看清。\n- 未使用动态阴影时为灰色不可用。
 bloom = 明亮的特效和光源周围出现柔和的光晕。\n+ 法术和火焰看起来更明亮。\n- 显卡负担略有增加。
 bounced_light = 光从照到的地面继续散开，绕过拐角，\n并带上地面的颜色。\n- 未使用动态阴影时为灰色不可用。
@@ -5889,11 +5959,10 @@ display_fullscreen = 全屏：屏幕由游戏独占，使用你桌面的\n分辨
 display_fullscreen_windowed = 全屏窗口：与屏幕同样大小的无边框窗口。\n+ Alt+Tab 立即切换。\n- 桌面合成器保持开启。
 display_windowed = 窗口化：可以移动和调整大小的窗口。
 exact_maths = 完全按照原版游戏的方式对游戏的运算取整。\n关闭时，护甲减免后的伤害、药水治疗量、负重、\n经验和磨损偶尔会相差一点，\n移动、投射物路径和视野边缘也会有极细微的差别。\n+ 适合想要原版精确行为的\n  战役和地图脚本玩家。\n适用于你主持的游戏以及单人或战役游玩，不适用于你加入的游戏。\n从下一局游戏开始生效。
+field_of_view = 3D 视图的视野宽度，以度为单位。\n更宽：能看到更多两侧的景物，但一切都显得更小。\n- 仅在开启 3D 视图时可用。
 frame_rate = 右上角显示帧率和帧时间\n（开启平滑移动时还显示其延迟）。
-hd_animations = 使用高清动画包（video_hd_animations.nxp）中的角色，\n无论是否开启高清图像。\n- 没有动画包时为灰色不可用。
-hd_images = 在高清图像包（video_hd.nxp）提供的地方使用其中的图像。\n- 没有图像包时为灰色不可用。
 hd_spell_fx = 用重新绘制的法术代替原版的精灵图：\n毒云呈现为柔和翻涌的云雾，力场\n呈现为玻璃屏障，在你的屏幕分辨率下保持平滑。\n水面在原版的浑浊底色上呈现为流动的表面，\n有东西涉水时泛起涟漪，落水时溅起水花。\n+ 任何缩放下都有细致的法术效果和水面。\n- 关闭：使用原版的精灵图和水面。\n火花、射线和光晕属于“平滑法术特效”（在“常规”页）。
-interface_size = 放大游戏的 HUD 和窗口（状态条、物品栏、\n法术书、商店和对话框），以原版最小画面\n仍能放进你的窗口为限，不会被裁掉。\n菜单已经填满窗口。
+interface_size = 游戏的 HUD 和窗口（状态条、物品栏、\n法术书、商店和对话框）的大小。放大以原版最小画面\n仍能放进你的窗口为限，不会被裁掉。\n菜单已经填满窗口。
 kill_feed = 谁用什么杀死了谁，像原版一样在屏幕顶部\n居中显示几秒钟。\n关闭：只在控制台中显示。
 language = NoX Core 和游戏文本的语言，\n下次启动时生效。
 light_in_air = 低处的薄雾和飘浮的灰尘，\n在被光照到的地方可见。\n- 未使用动态阴影时为灰色不可用。
@@ -5903,7 +5972,7 @@ lighting_pixel = 逐像素光照：光源照亮每个像素。\n+ 光照平滑�
 lighting_shadows = 动态阴影：逐像素光照，但墙和门会挡住光，\n物体和生物会投下阴影。\n+ 阴影随光源和生物的移动而转动、伸长。\n- 有些地方比原版更暗。\n- 显卡负担增加。
 mouse_accel = 对鼠标的原始移动应用 Windows 的指针速度和加速\n（提高指针精确度）。\n关闭：只使用原始移动，每个计数对应一个游戏像素，\n与原版的读取方式相同（鼠标 x1.00 时）。
 mouse_speed = 光标移动的速度：x0.25 到 x3。在 x1.00 时，鼠标每个计数\n让光标在游戏画面上移动一个像素，\n与原版相同。游戏获得焦点时，光标会\n留在窗口内，与原版相同。
-original_fonts = 用 Nox 风格的字体显示游戏文本：原版的字形，\n开启“使用高清图像”时平滑绘制。\n关闭：使用书籍字体 Caudex，缺少的字符由 Noto Sans 补充。
+original_fonts = 用 Nox 风格的字体显示游戏文本：原版的字形，\n使用高清图像时平滑绘制。\n关闭：使用书籍字体 Caudex，缺少的字符由 Noto Sans 补充。
 record_games = 把你玩的每局游戏（单人、主持或加入的）\n录制为录像，可在“多人”>“录像”中重看。\n录像文件夹保留最近 20 个；在那里标记“保留”\n（或在游戏中按 F8）即可永久保留。\n录像显示游戏发送给你的内容：包括聊天。
 relief = 生物、物品、墙壁和地面按每个光源所在的方向\n逐像素照亮。\n- 未使用动态阴影时为灰色不可用。
 richer_light = 火焰温暖，阴影偏冷，强光比原图更亮，\n物品和墙壁与地面相接处有柔和的阴影。\n- 未使用动态阴影时为灰色不可用。
@@ -6076,6 +6145,9 @@ hd_failed = 高清图像下载失败：{why}\n\n已保留你现有的图像。
 hd_ready = 新的高清图像已准备就绪，将在下次启动时使用。\n\n现在重新启动吗？
 installing = 正在放置新文件...
 later = 稍后
+models = 有新的 3D 模型：{new}（{size} MB）。\n\n现在下载吗？它们将在下次启动时使用。
+models_failed = 3D 模型下载失败：{why}\n\n已保留你现有的模型。
+models_ready = 新的 3D 模型已准备就绪，将在下次启动时使用。\n\n现在重新启动吗？
 no_space = 磁盘可用空间不足（需要 {size} MB）
 now = 立即更新
 program = 有更新版本的 NoX Core：{new}（当前为 {old}）。\n\n现在更新吗？下载并校验后 NoX Core 会重新启动。你的存档、设置、高清图像和你自己的模组都保持不变。
@@ -6087,6 +6159,7 @@ title = 更新
 title_animations = 高清动画
 title_available = 有可用更新
 title_hd = 高清图像
+title_models = 3D 模型
 unpacking = 正在解包 {name}：{done} MB
 
 [whatsnew]

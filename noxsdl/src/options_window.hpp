@@ -47,11 +47,13 @@
 #pragma once
 
 #include "accessibility.hpp"
+#include "art_choice.hpp"
 #include "gui.hpp"
 #include "light_looks.hpp"
 #include "light_shadow.hpp"
 #include "options_trip.hpp"
 #include "spell_set_keys.hpp"
+#include "view3d_keys.hpp"
 
 #include "noxcore/config/nox_config.hpp"
 #include "noxcore/strings/l10n.hpp"
@@ -104,12 +106,25 @@ public:
         /// default), 3 Match Server (off, a frame drawn as each update comes, including movement
         /// substeps).
         int smoothing = 2;
-        bool hdImages = false;     ///< images from the HD image pack (.nxp) instead of video.bag
-        bool hdAvailable = false;  ///< whether there's a pack to use (the switch is greyed without)
-        bool hdAnimations = false; ///< the HD animations' pack over that (or over video.bag)
-        bool animationsAvailable = false; ///< and whether there's one
+        /// The Art box's switches (art_choice.hpp), each as the player wishes it, its pack there or not:
+        /// images from the HD image pack (.nxp) instead of video.bag, the HD animations' pack over that (or
+        /// over video.bag), the 3D models everywhere. And whether there's a pack for each.
+        bool hdImages = false, hdAnimations = false, models3d = false;
+        artchoice::Packs artPacks;
+        int artRow = 0; ///< the row of theirs shown (worked out from those: showArt)
+        artchoice::Packs artSwitches() const { return {hdImages, hdAnimations, models3d}; }
+        void showArt() { artRow = artchoice::rows(artPacks).of(artchoice::shown(artSwitches(), artPacks)); }
+        /// Row `row` picked: its switches.
+        void pickArt(int row)
+        {
+            const auto on = artchoice::switches(artchoice::rows(artPacks).art[static_cast<std::size_t>(row)]);
+            hdImages = on.images;
+            hdAnimations = on.animations;
+            models3d = on.models;
+            artRow = row;
+        }
         /// Original Style Fonts (the More page): the game's text in the Nox-style fonts (their HD
-        /// forms with Use HD Images), off in Caudex Bold (text.hpp's GameFonts). On by default.
+        /// forms with the HD images), off in Caudex Bold (text.hpp's GameFonts). On by default.
         bool originalFonts = true;
         /// Not shown here: how the game text's U+0080-U+00FF are drawn (noxcore.cfg's CsfText =
         /// auto, latin1 or cp1251; kCsfText*): auto as nox.csf's letters say
@@ -139,6 +154,7 @@ public:
         int mouseSpeed = 100;      ///< Mouse: the cursor's speed, percent (kMouseSpeedMin-Max)
         int mouseSpeed3D = 100;    ///< the 3D view's mouse look speed, percent (the same range)
         bool view3d = false;       ///< the 3D view is on: the Mouse slider sets mouseSpeed3D
+        int fieldOfView = kFovDefault; ///< the 3D view's: how wide it sees, degrees across (kFovMin-Max, in steps of kFovStep)
         /// The speed the Mouse slider shows and sets.
         int& sliderSpeed() { return view3d ? mouseSpeed3D : mouseSpeed; }
         bool killFeed = true;      ///< Kill Feed: the game's kill feed at the top (off: the console only)
@@ -184,6 +200,9 @@ public:
         /// Not shown here: a map editor session's pending edits in the game (0 Shaded, 1 As final,
         /// 2 Hidden: nox::mapedit::PendingView; the console's noxsdl pending).
         int pendingView = 0;
+        /// Smooth Animations (under Art): the HD animations' in-between pictures: 0 Off, 1 at 30 a second, 2 at 60.
+        int smoothAnimations = 1;
+        int smoothRate() const { return smoothAnimations * 30; }
         /// Weather Effects (the More page): a mod's rain, snow, storm and wind drawn (0 On), with
         /// fewer particles and softer flashes (1 Reduced), or not at all (2 Off). Needs the GPU
         /// renderer's shaders.
@@ -200,6 +219,8 @@ public:
         /// Not shown here (Input Config's rows under Select Spell Set): Select Spell Set 1-5's keys
         /// (noxcore.cfg's SelectSpellSet1Key..5Key: nox.cfg's key name, None: no key, the default).
         spellsetkeys::KeyNames spellSetKeys = spellsetkeys::noKeys();
+        /// Not shown here (Input Config's 3D View section): first person's own keys (view3d_keys.hpp).
+        view3dkeys::Keys view3dKeys = view3dkeys::defaults();
         /// Not shown here: the character screen's switch (character_labels.hpp), each screen's:
         /// its characters for the game's mode alone, not every one (noxcore.cfg's
         /// CharactersModeOnlyHost, ...Join, ...Local).
@@ -210,6 +231,7 @@ public:
     static constexpr int kMouseSpeedMin = 25, kMouseSpeedMax = 300;
     static constexpr int kAmbientMin = 20, kAmbientMax = 100, kAmbientStep = 5;
     static constexpr int kShadowStep = 5;
+    static constexpr int kFovMin = 45, kFovMax = 120, kFovStep = 5, kFovDefault = 90;
     /// Sound effects, speech and music on (the checkboxes; not kept in nox.cfg, whose volumes say
     /// whether each starts on).
     using SoundOn = std::array<bool, 3>;
@@ -270,11 +292,17 @@ private:
         std::int32_t label;
         std::int32_t box;
         std::int32_t item;
-        std::span<const nox::l10n::Key> names;
+        std::span<const nox::l10n::Key> names; ///< (the Art box's: every row it can have)
         int Extras::*value;
     };
-    /// The drop-downs: Lighting, Smoothing, Display, then Weather Effects (on the More page).
-    static const std::array<DropDown, 4>& drops();
+    /// The drop-downs: Lighting, Art, Smooth Animations, Smoothing, Display, then Weather Effects (on the More page).
+    static const std::array<DropDown, 6>& drops();
+    /// How many choices it has now (the Art box's: by the packs there are), and choice `i`'s name (-1: what's
+    /// set though it isn't offered).
+    int choices(const DropDown& d) const;
+    nox::l10n::Key choiceName(const DropDown& d, int i) const;
+    /// Whether its button is greyed: needing the shaders, or with nothing to choose.
+    bool dropGreyed(const DropDown& d) const;
     /// A drop-down's choices shown under it, or not; its button's text.
     void showDrop(const DropDown& d, bool open);
     void setDropText(const DropDown& d);
@@ -291,6 +319,7 @@ private:
     /// Ambient Light's label, with how much ("Ambient Light 70%"), it and its slider greyed without dynamic shadows.
     void setLightTexts();
     /// The Lighting page's switches greyed without dynamic shadows.
+    void setFovText();
     void setLooksUsable();
     /// (noxcpp) Interface Size's and Text Size's labels, with their sizes ("Text x1.50").
     void setSizeTexts();

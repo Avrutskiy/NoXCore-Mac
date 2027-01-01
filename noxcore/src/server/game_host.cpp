@@ -513,6 +513,7 @@ void GameHost::tick(std::uint32_t nowMs)
         }
         if (server_.steppedFrame()) {
             voteFrame(); // (noxcpp's map vote: before a finished match's next map is taken)
+            statsFrame();
         }
         if (server_.takeNextMapDue()) {
             nextMap();
@@ -1064,6 +1065,16 @@ void sendOwedReports(net::ServerTransport& transport, std::uint8_t peer, World& 
     }
 }
 
+/// What the update stream's whole units (truncated: the FPU's chop mode) leave off an object's
+/// place, in 16ths: x's in the low nibble, y's in the high one.
+std::uint8_t placeParts(const ServerObject& o)
+{
+    const auto part = [](float at) {
+        return static_cast<unsigned>(std::clamp((at - static_cast<float>(static_cast<std::int32_t>(at))) * 16.0f, 0.0f, 15.0f));
+    };
+    return static_cast<std::uint8_t>(part(o.x) | part(o.y) << 4);
+}
+
 } // namespace
 
 // In order: the magic walls, its own height, the objects in view into the update stream, the
@@ -1154,17 +1165,21 @@ void GameHost::updatePlayer(HostedPlayer& p)
     using util::X87;
     const auto edge = [](float cam, float half, float margin) { return (X87(cam) + X87::fromDouble(half) + margin).f(); };
     constexpr float kViewMargin = 100;
-    const float left = edge(camX, -p.viewHalfWidth, -kViewMargin);
-    const float right = edge(camX, p.viewHalfWidth, kViewMargin);
-    const float top = edge(camY, -p.viewHalfHeight, -kViewMargin);
-    const float bottom = edge(camY, p.viewHalfHeight, kViewMargin);
+    // (noxcpp: setSoloSight's further than that.)
+    const bool further = soloSight_ > 0 && options_.solo && isHostPlayer(p);
+    const float moreX = further ? std::max(soloSight_ - p.viewHalfWidth - kViewMargin, 0.0f) : 0.0f;
+    const float moreY = further ? std::max(soloSight_ - p.viewHalfHeight - kViewMargin, 0.0f) : 0.0f;
+    const float left = edge(camX, -p.viewHalfWidth, -kViewMargin - moreX);
+    const float right = edge(camX, p.viewHalfWidth, kViewMargin + moreX);
+    const float top = edge(camY, -p.viewHalfHeight, -kViewMargin - moreY);
+    const float bottom = edge(camY, p.viewHalfHeight, kViewMargin + moreY);
     // The second, 128 more each way: what's out of it is out of sight; a mark out of it
     // goes now and then all the same.
     constexpr float kSightMargin = 128;
-    const float farLeft = edge(camX, -p.viewHalfWidth, -kSightMargin);
-    const float farRight = edge(camX, p.viewHalfWidth, kSightMargin);
-    const float farTop = edge(camY, -p.viewHalfHeight, -kSightMargin);
-    const float farBottom = edge(camY, p.viewHalfHeight, kSightMargin);
+    const float farLeft = edge(camX, -p.viewHalfWidth, -kSightMargin - moreX);
+    const float farRight = edge(camX, p.viewHalfWidth, kSightMargin + moreX);
+    const float farTop = edge(camY, -p.viewHalfHeight, -kSightMargin - moreY);
+    const float farBottom = edge(camY, p.viewHalfHeight, kSightMargin + moreY);
     // (Its collide box as the grid has it: CollideP1 / P2 as last linked.)
     const auto boxOf = [&](const ServerObject& o) {
         const MapGrid::Rect* b = world.grid().box(o);
@@ -1529,9 +1544,22 @@ void GameHost::updatePlayer(HostedPlayer& p)
     // the client takes both before it draws. Without it the frame said one place and the substeps
     // between frames another (a unit apart), a back and forth at a stop and an uneven run. A stock
     // client's datagram is as GAME.EXE sends it.
+    // One that reads fractions (kExactPlacesLevel) is told it each frame, and after it where those
+    // the stream moved are, as far as the datagram has room: drawn from whole units, a walk wobbles
+    // to either side of its line and a stop is pulled onto the unit.
     std::vector<std::uint8_t>& exact = scratch.exact;
     exact.clear();
-    if (!observing && transport_.identified(p.peer) && ((self.x | self.y) & 1u)) {
+    const bool parts = transport_.clientLevel(p.peer) >= lobby::kExactPlacesLevel;
+    if (parts) {
+        exact.assign({static_cast<std::uint8_t>(net::Op::NoxcppSubstep), 0,
+                      static_cast<std::uint8_t>(server_.lastMultiplier() | net::kExactPlaces), 0, static_cast<std::uint8_t>(frame),
+                      static_cast<std::uint8_t>(frame >> 8)});
+        if (!observing) {
+            exact[2] |= static_cast<std::uint8_t>(((self.x & 1u) ? net::kOddX : 0u) | ((self.y & 1u) ? net::kOddY : 0u));
+            exact.insert(exact.end(), {static_cast<std::uint8_t>(self.netCode), static_cast<std::uint8_t>(self.netCode >> 8), placeParts(*unit)});
+            ++exact[3];
+        }
+    } else if (!observing && transport_.identified(p.peer) && ((self.x | self.y) & 1u)) {
         exact.assign({static_cast<std::uint8_t>(net::Op::NoxcppSubstep), 0, static_cast<std::uint8_t>(server_.lastMultiplier()), 1,
                       static_cast<std::uint8_t>(frame), static_cast<std::uint8_t>(frame >> 8),
                       static_cast<std::uint8_t>(self.netCode), static_cast<std::uint8_t>(self.netCode >> 8),
@@ -1564,6 +1592,18 @@ void GameHost::updatePlayer(HostedPlayer& p)
         }
     }
     append(payload, notices);
+    if (parts) {
+        for (std::size_t i = 0; i < recordOf.size() && exact[3] < 100; ++i) {
+            if (payload.size() + exact.size() + net::substepRecordSize(0, net::kExactPlaces) > 1000) {
+                break;
+            }
+            // (The important ones: players, monsters, missiles. The rest rarely move.)
+            if (const ServerObject& o = *recordOf[i].first; written[i] && o.priority == Priority::High) {
+                exact.insert(exact.end(), {static_cast<std::uint8_t>(o.extent), static_cast<std::uint8_t>(o.extent >> 8), placeParts(o)});
+                ++exact[3];
+            }
+        }
+    }
     append(payload, exact);
     if (!transport_.sendUnreliable(p.peer, payload)) {
         // (No room for the datagram: none of its records went.)
@@ -2320,6 +2360,7 @@ void GameHost::onClientReady(std::uint8_t peer)
             sendVoteTo(peer);
         }
     }
+    sendStatsTo(peer); // (noxcpp's: the match's numbers so far)
     if (const auto r = refused_.find(peer); r != refused_.end()) {
         // (noxcpp: Options::stockRefusal) Still held out (heldOut keeps it observing), its hold
         // counted from its first ready, when it's told why: a text line after the informs held for
@@ -3112,6 +3153,8 @@ void GameHost::leave(std::uint8_t peer)
     // kinds (the next player in the slot starts clean). (noxcpp: its map send let go, OB-163.)
     mapSendPeerGone(peer);
     dataSenders_.erase(peer); // (noxcpp: its game data's send let go)
+    statsSent_[it->second.slot & 31u] = {}; // (noxcpp: the slot's next player starts at 0)
+    statsOwed_ &= ~(1u << (it->second.slot & 31u));
     forgetObjects(it->second.slot);
     if (ServerObject* unit = server_.world().byExtent(it->second.extent)) {
         // MSG_OUTGOING_CLIENT {its code} to the others (the first of the two notices: 0xAE here,
@@ -3837,9 +3880,11 @@ void GameHost::sendSubstep()
         }
         const std::uint32_t frame = server_.clock().frame();
         // MSG_NOXCPP_SUBSTEP: {op, substep, substeps a frame, count, u16 frame}, then {u16 code, u16 x,
-        // u16 y} for each object.
+        // u16 y} for each object, and its fractions to a client that reads them.
+        const bool parts = transport_.clientLevel(peer) >= lobby::kExactPlacesLevel;
         const std::array<std::uint8_t, 6> header = {static_cast<std::uint8_t>(net::Op::NoxcppSubstep), static_cast<std::uint8_t>(k),
-                                                    static_cast<std::uint8_t>(m), 0, static_cast<std::uint8_t>(frame),
+                                                    static_cast<std::uint8_t>(m | (parts ? net::kExactPlaces : 0)), 0,
+                                                    static_cast<std::uint8_t>(frame),
                                                     static_cast<std::uint8_t>(frame >> 8)};
         std::vector<std::uint8_t>& msg = updateScratch_.substep; // (its storage kept: this runs up to 120 times a second a client)
         msg.assign(header.begin(), header.end());
@@ -3867,6 +3912,9 @@ void GameHost::sendSubstep()
             const auto y = static_cast<std::uint16_t>(static_cast<std::int32_t>(o->y));
             msg.insert(msg.end(), {static_cast<std::uint8_t>(extent), static_cast<std::uint8_t>(extent >> 8), static_cast<std::uint8_t>(x),
                                    static_cast<std::uint8_t>(x >> 8), static_cast<std::uint8_t>(y), static_cast<std::uint8_t>(y >> 8)});
+            if (parts) {
+                msg.push_back(placeParts(*o));
+            }
             if (++msg[3] == 100) {  // (at most 100 objects a datagram)
                 flush(false);
             }
@@ -5538,6 +5586,79 @@ void GameHost::voteFrame()
     }
     if (vote_.endsAt() <= frame) {
         closeVote(vote_.winner(mapVoters()));
+    }
+}
+
+bool GameHost::takesStats(std::uint8_t peer)
+{
+    const auto it = players_.find(peer);
+    return it != players_.end() && it->second.ready && transport_.clientLevel(peer) >= lobby::kMatchStatsLevel &&
+           !(server_.world().gameFlags & GameFlag::Chat);
+}
+
+void GameHost::sendStatsTo(std::uint8_t peer)
+{
+    if (!takesStats(peer)) {
+        return;
+    }
+    const World& world = server_.world();
+    const std::uint32_t bit = 1u << (players_[peer].slot & 31u);
+    statsOwed_ &= ~bit;
+    const bool oneSide = (world.gameFlags & (GameFlag::Quest | GameFlag::Solo | GameFlag::Coop)) != 0;
+    // (A mod's mode is players against each other when it plays as a mode of the original's.)
+    const bool versus = !oneSide && world.versus() && (!world.modeHooks || world.modeOwnsLimits);
+    const auto flags = static_cast<std::uint8_t>((oneSide ? net::matchstats::kOneSide : 0) |
+                                                 (oneSide || world.modeHooks ? net::matchstats::kCountsMonsters : 0) |
+                                                 (versus ? net::matchstats::kVersus : 0));
+    bool queued = transport_.sendReliable(peer, net::matchstats::encodeBegin(flags));
+    net::matchstats::RowsWriter rows;
+    for (const auto& [other, p] : players_) {
+        const MatchStats::Row now = world.matchStats.row(p.slot);
+        rows.add(static_cast<std::uint16_t>(p.extent), net::matchstats::changed({}, now), now);
+    }
+    for (auto& m : rows.take()) {
+        queued = transport_.sendReliable(peer, std::move(m)) && queued;
+    }
+    if (!queued) {
+        statsOwed_ |= bit;
+    }
+}
+
+void GameHost::statsFrame()
+{
+    World& world = server_.world();
+    const bool over = (world.gameFlags & GameFlag::GameOver) != 0;
+    if (world.matchStats.takeCleared()) {
+        statsSent_ = {};
+        statsOver_ = over;
+        for (const auto& [peer, p] : players_) {
+            sendStatsTo(peer);
+        }
+        return;
+    }
+    if (server_.clock().frame() % kFrameRate != 0 && over == statsOver_) {
+        return;
+    }
+    statsOver_ = over;
+    net::matchstats::RowsWriter rows;
+    for (const auto& [peer, p] : players_) {
+        const MatchStats::Row now = world.matchStats.row(p.slot);
+        MatchStats::Row& sent = statsSent_[p.slot & 31u];
+        rows.add(static_cast<std::uint16_t>(p.extent), net::matchstats::changed(sent, now), now);
+        sent = now;
+    }
+    const auto messages = rows.take();
+    for (const auto& [peer, p] : players_) {
+        const std::uint32_t bit = 1u << (p.slot & 31u);
+        if (statsOwed_ & bit) {
+            sendStatsTo(peer);
+        } else if (!messages.empty() && takesStats(peer)) {
+            for (const auto& m : messages) {
+                if (!transport_.sendReliable(peer, m)) {
+                    statsOwed_ |= bit;
+                }
+            }
+        }
     }
 }
 
