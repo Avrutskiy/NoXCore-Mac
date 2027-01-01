@@ -16,6 +16,9 @@ endforeach()
 set_property(TARGET noxsdl PROPERTY SOURCES "${client_sources}")
 target_sources(noxsdl PRIVATE "${mac}/backend.cpp" "${mac}/shader_code.cpp"
     "${mac}/pointer.cpp" "${mac}/callbacks.cpp")
+# Only this translation unit needs the Darwin uintptr_t overload.
+set_property(SOURCE "${client}/src/view3d_shadows.cpp" DIRECTORY "${client}" APPEND PROPERTY
+    COMPILE_OPTIONS -include "${mac}/shadow_mix.hpp")
 # The editor normally finds its child beside its resources. A bundle stores them separately.
 set_property(SOURCE "${client}/src/editor_glue.cpp" DIRECTORY "${client}" APPEND PROPERTY
     COMPILE_DEFINITIONS SDL_CreateProcess=NoXMac_CreateEditorProcess)
@@ -59,8 +62,20 @@ foreach(shader IN LISTS NOXSDL_SHADERS)
     else()
         set(stage frag)
     endif()
+    # SDL Metal puts storage buffers after uniforms in one argument table.
+    # The figure passes have two uniforms and a joints SSBO at t0. Shift only
+    # the Metal input so the Vulkan shader keeps its original descriptor sets.
+    if(shader MATCHES "^view3d_(figure|figure_flat|shadow_figure)\\.vert$")
+        set(metal_spirv "${output}/shaders/${shader}.metal.spv")
+        add_custom_command(OUTPUT "${metal_spirv}"
+            COMMAND "${NOXSDL_GLSLANG}" -D -V -S vert -e main --auto-map-locations
+                --shift-ssbo-binding 2 --quiet -o "${metal_spirv}" "${client}/shaders/${shader}.hlsl"
+            DEPENDS "${spirv}" VERBATIM)
+        set(spirv "${metal_spirv}")
+    endif()
+    # The figure fragment shaders query the mip level, which requires MSL 2.2.
     add_custom_command(OUTPUT "${msl}"
-        COMMAND "${NOXSDL_SPIRV_CROSS}" "${spirv}" --msl --msl-version 20100
+        COMMAND "${NOXSDL_SPIRV_CROSS}" "${spirv}" --msl --msl-version 20200
             --msl-decoration-binding --rename-entry-point main nox_main ${stage} --output "${msl}"
         DEPENDS "${spirv}" VERBATIM)
     add_custom_command(OUTPUT "${cpp}"

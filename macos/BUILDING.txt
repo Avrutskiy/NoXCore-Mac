@@ -134,8 +134,12 @@ On a Mac graphics session, compile and run GPU checks:
   build/macos-arm64/nox_metal_smoke
   build/macos-arm64/nox_gpu_atlas_tests
 
-These check shader creation/readback and Metal atlas uploads with the upstream
-256-byte atlas alignment. Test commands and cheats stay OFF in the shipped client.
+These check shader creation, readback and Metal atlas uploads with the upstream
+256-byte atlas alignment. The three 3D figure vertex shaders use Metal buffer
+slots 0 and 1 for uniforms and slot 2 for joint data. If their uniform count
+changes, update the Metal-only storage binding shift in client.cmake and the
+resource counts in tests/metal_smoke.cpp.
+Test commands and cheats stay OFF in the shipped client.
 
 Maintenance
 -----------

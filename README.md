@@ -42,8 +42,8 @@ original game is included.
 - **Hosting** from the menus with the original's full server settings, bots, map voting and
   faster updates for NoX Core players.
 - **Dedicated server:** `noxserver` hosts a game with no window, on Windows or Linux.
-- **Graphics:** widescreen, any window size, per-pixel lighting, bloom, and an optional pack of
-  HD images.
+- **Graphics:** widescreen, per-pixel lighting, bloom, dynamic shadows and a first-person
+  3D view. Optional packs add HD images, smooth animations and 3D models.
 - **Mods:** game modes written in Luau, loaded from the `mods` folder.
 - **The NoX Content Editor** for the game's files, saving changes into content packs.
 - **Languages:** NoX Core's own text in Russian and Korean as well as English (machine
@@ -72,7 +72,7 @@ The first configure downloads the pinned third-party libraries, so it needs a ne
 
 ## Running
 
-Extract the release ZIP and open **NoX Core.app** in Finder. Place the app in your Nox data
+Extract the Mac download and open **NoX Core.app** in Finder. Place the app in your Nox data
 folder, or copy the game's data to `~/Library/Application Support/NoXCore/GameData`.
 Your own Nox game data is required; it is not included in the download.
 
@@ -118,10 +118,11 @@ and the default save location to its `Save` subfolder. An explicit
 every five minutes), and so is one you delete. The character screen's **Restore backup...** lists
 them, a deleted character's or saved game's too, and puts one back.
 
-**Updates:** release packages carry an `updateloc.txt` beside the program, which turns on Options'
-**Check for Updates**: the project site is asked for a newer package (and newer HD images),
-and the client offers to download and install it (only the package's own files, the mods it ships
-among them: never saves, settings, the HD pack or mods of your own). Builds from source have no `updateloc.txt` and never contact anything.
+**Mac updates.** Download the [latest Mac release](https://github.com/Avrutskiy/NoXCore-Mac/releases/latest)
+and replace **NoX Core.app** while the game is closed. The upstream in-game updater supports
+Windows and Linux. On Mac, install and update optional packs manually by placing
+`video_hd.nxp`, `video_hd_animations.nxp` and `models3d.nxm` in your Nox data folder.
+Only the packs you want are needed.
 
 **Dedicated server:** `noxserver --host Estate --game-dir DIR` hosts a game with no window. Its
 guide, with the options, port and service set-up, is [noxserver/README.txt](noxserver/README.txt).
